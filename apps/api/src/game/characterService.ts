@@ -16,7 +16,7 @@ import type {
 import {
   MAX_CHARACTERS_PER_PLAYER, isValidPlayerId, nameKey, type CreateCharacterPayload
 } from './validation.js';
-import { FARM_CROPS, FARM_BUILDINGS } from '@mundo-perfeito/shared';
+import { FARM_CROPS, FARM_BUILDINGS, FARM_EGG_ITEM_KEY, FARM_EGG_ITEM_NAME } from '@mundo-perfeito/shared';
 import {
   type FarmBuildingId,
   type FarmState,
@@ -38,7 +38,9 @@ import {
   processFarmCycles,
   processExpandFarm,
   processFishAtCity,
-  processCollectEgg
+  processCollectEgg,
+  processUpgradeBuilding,
+  processIncubateEgg
 } from './farm.js';
 
 export class CharacterError extends Error {
@@ -302,7 +304,7 @@ export class CharacterService {
       { key: 'fish-golden', name: 'Peixe Dourado', icon: '✨' }
     ];
     for (const item of fish) farmItems.push({ ...item, quantity: farm.storage[item.key] ?? 0, category: 'fish' });
-    farmItems.push({ key: 'egg-unfertilized', name: 'Ovo comum', icon: '🥚', quantity: farm.storage['egg-unfertilized'] ?? 0, category: 'egg' });
+    farmItems.push({ key: FARM_EGG_ITEM_KEY, name: FARM_EGG_ITEM_NAME, icon: '🥚', quantity: farm.storage[FARM_EGG_ITEM_KEY] ?? 0, category: 'egg' });
     return {
       ...inventory,
       farmItems,
@@ -319,7 +321,7 @@ export class CharacterService {
   async sellFarmItem(id: string, playerId: unknown, itemKey: string) {
     const prices: Record<string, number> = {
       'crop-corn': 1000, 'crop-wheat': 1000, 'crop-carrot': 1000,
-      'fish-minnow': 120, 'fish-trout': 240, 'fish-carp': 360, 'fish-golden': 900, 'egg-unfertilized': 35
+      'fish-minnow': 120, 'fish-trout': 240, 'fish-carp': 360, 'fish-golden': 900, [FARM_EGG_ITEM_KEY]: 90
     };
     const price = prices[itemKey];
     if (!price) throw new CharacterError('invalid_item', 400, 'Este produto não pode ser vendido.');
@@ -449,6 +451,18 @@ export class CharacterService {
     return this.applyFarmOperation(id, playerId,
       (farm, gold) => processCollectEgg(farm, gold, eggId),
       'Não foi possível recolher o ovo.');
+  }
+
+  async upgradeFarmBuilding(id: string, playerId: unknown, buildingId: FarmBuildingId) {
+    return this.applyFarmOperation(id, playerId,
+      (farm, gold) => processUpgradeBuilding(farm, gold, buildingId),
+      'Não foi possível ampliar a instalação.', 'animal_caretaker', 5);
+  }
+
+  async incubateFarmEgg(id: string, playerId: unknown, eggId: string) {
+    return this.applyFarmOperation(id, playerId,
+      (farm, gold) => processIncubateEgg(farm, gold, eggId),
+      'Não foi possível colocar o ovo na chocadeira.');
   }
 
   async expandFarm(id: string, playerId: unknown) {

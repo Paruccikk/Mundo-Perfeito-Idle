@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { CharacterSummary, CombatSnapshot } from '@mundo-perfeito/shared';
+import type { CharacterSummary, CombatSnapshot, FarmResponse } from '@mundo-perfeito/shared';
 import { ApiError, api } from './api';
 import { sfxClick, sfxInventory, startMusic, stopMusic } from './audio';
 import {
@@ -23,7 +23,7 @@ import { renderCharacterSelector } from './ui/selector';
 import { renderCharacterPanel } from './ui/character-panel';
 import { renderInventoryPanel } from './ui/inventory-panel';
 import { renderBlacksmithShop } from './ui/blacksmith-panel';
-import { renderFarmShop } from './ui/farm-shop-panel';
+import { renderFarmShop, type FarmShopTab } from './ui/farm-shop-panel';
 import { renderSkillPanel } from './ui/skill-panel';
 import { closeStageMap, openStageMap } from './ui/stage-map';
 import './style.css';
@@ -194,6 +194,7 @@ function startGame(character: CharacterSummary): void {
         instance.registry.set('hud', hud);
         instance.registry.set('openBlacksmithShop', () => void openBlacksmithShop(character.id));
         instance.registry.set('openFarmShop', () => void openFarmShop(character.id));
+        instance.registry.set('openFarmShopTab', (tab: FarmShopTab) => void openFarmShop(character.id, tab));
       }
     }
   };
@@ -294,59 +295,87 @@ async function openBlacksmithShop(characterId: string): Promise<void> {
   }
 }
 
-async function openFarmShop(characterId: string): Promise<void> {
+async function openFarmShop(
+  characterId: string,
+  initialTab: FarmShopTab = 'buildings'
+): Promise<void> {
   closeGamePanel();
   sfxClick();
   try {
     const farmData = await api.getFarm(characterId);
-    renderFarmShop(
-      root,
-      farmData,
-      async (buildingId) => {
-        const updated = await api.buyFarmBuilding(characterId, buildingId);
-        await refreshProfessionHud(characterId);
-        hud?.setGold(updated.gold);
-        hud?.pushFeed(updated.message ?? 'Construção concluída na fazenda!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      async (animalId) => {
-        const updated = await api.buyFarmAnimal(characterId, animalId);
-        await refreshProfessionHud(characterId);
-        hud?.setGold(updated.gold);
-        hud?.pushFeed(updated.message ?? 'Animal adquirido!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      async (cropId, quantity) => {
-        const updated = await api.buyFarmSeeds(characterId, cropId, quantity);
-        hud?.setGold(updated.gold);
-        hud?.pushFeed(updated.message ?? 'Sementes compradas!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      async (species, quantity) => {
-        const updated = await api.craftFarmFeed(characterId, species, quantity);
-        await refreshProfessionHud(characterId);
-        hud?.pushFeed(updated.message ?? 'Ração preparada!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      async (buildingId, kind, quantity) => {
-        const updated = await api.fillFarmTrough(characterId, buildingId, kind, quantity);
-        await refreshProfessionHud(characterId);
-        hud?.pushFeed(updated.message ?? 'Comedouro ou bebedouro abastecido!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      async () => {
-        const updated = await api.expandFarm(characterId);
-        hud?.setGold(updated.gold);
-        hud?.pushFeed(updated.message ?? 'Sua terra foi expandida!', 'gold');
-        game?.events.emit('farm-updated', updated);
-        return updated;
-      },
-      () => {
+    const runFarmAction = async (
+      action: () => Promise<FarmResponse>,
+      fallbackMessage: string,
+      refreshProfession = false,
+      notify = true
+    ): Promise<FarmResponse> => {
+      const updated = await action();
+      if (refreshProfession) await refreshProfessionHud(characterId);
+      hud?.setGold(updated.gold);
+      if (notify) hud?.pushFeed(updated.message ?? fallbackMessage, 'gold');
+      game?.events.emit('farm-updated', updated);
+      return updated;
+    };
+
+    renderFarmShop(root, farmData, initialTab, {
+      onBuyBuilding: (buildingId) =>
+        runFarmAction(
+          () => api.buyFarmBuilding(characterId, buildingId),
+          'Construção concluída na fazenda!',
+          true
+        ),
+      onUpgradeBuilding: (buildingId) =>
+        runFarmAction(
+          () => api.upgradeFarmBuilding(characterId, buildingId),
+          'Instalação ampliada com sucesso!',
+          true
+        ),
+      onBuyAnimal: (animalId) =>
+        runFarmAction(
+          () => api.buyFarmAnimal(characterId, animalId),
+          'Animal adquirido!',
+          true
+        ),
+      onBuySeeds: (cropId, quantity) =>
+        runFarmAction(
+          () => api.buyFarmSeeds(characterId, cropId, quantity),
+          'Sementes compradas!'
+        ),
+      onCraftFeed: (species, quantity) =>
+        runFarmAction(
+          () => api.craftFarmFeed(characterId, species, quantity),
+          'Ração preparada!',
+          true
+        ),
+      onFillTrough: (buildingId, kind, quantity) =>
+        runFarmAction(
+          () => api.fillFarmTrough(characterId, buildingId, kind, quantity),
+          'Comedouro ou bebedouro abastecido!',
+          true
+        ),
+      onExpandFarm: () =>
+        runFarmAction(
+          () => api.expandFarm(characterId),
+          'Sua terra foi expandida!'
+        ),
+      onCollectEgg: (eggId) =>
+        runFarmAction(
+          () => api.collectFarmEgg(characterId, eggId),
+          'Ovo recolhido para o armazém!'
+        ),
+      onIncubateEgg: (eggId) =>
+        runFarmAction(
+          () => api.incubateFarmEgg(characterId, eggId),
+          'Ovo colocado na chocadeira!'
+        ),
+      onRefreshFarm: () =>
+        runFarmAction(
+          () => api.getFarm(characterId),
+          'Fazenda atualizada!',
+          false,
+          false
+        ),
+      onGoToFarm: () => {
         closeGamePanel();
         if (!game) return;
         game.scene.stop('CityScene');
@@ -354,8 +383,8 @@ async function openFarmShop(characterId: string): Promise<void> {
         game.scene.start('FarmScene');
         sfxClick();
       },
-      closeGamePanel
-    );
+      onClose: closeGamePanel
+    });
   } catch (error) {
     hud?.pushFeed(error instanceof Error ? error.message : 'Não foi possível abrir o comércio agropecuário.', 'danger');
   }

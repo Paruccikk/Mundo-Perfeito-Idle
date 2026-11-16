@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
   FARM_BUILDINGS,
+  FARM_BUILDING_LEVELS,
+  FARM_BUILDING_MAX_LEVEL,
+  FARM_EGG_INCUBATION_MS,
+  FARM_EGG_INTERVAL_MS,
+  FARM_EGG_ITEM_KEY,
   FARM_ANIMALS,
   FARM_CROPS,
   FISH_CATALOG,
   FISH_ORDER,
+  farmBuildingCapacity,
+  farmBuildingLevel,
+  farmBuildingUpgradeCost,
+  farmEggCapacity,
   fishRankForScore,
   type FarmBuildingId,
   type FarmState,
@@ -25,6 +34,11 @@ const INITIAL_PLOTS = 6;
 const MAX_PLOTS = 30;
 const PLOT_EXPANSION_SIZE = 3;
 const PLOT_EXPANSION_BASE_COST = 250;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Idade mínima para postura/acasalamento e idade de animal vendido como adulto. */
+const MATURE_AGE_DAYS: Record<AnimalSpeciesId, number> = { chicken: 1, cow: 7, horse: 7 };
+const ADULT_AGE_DAYS: Record<AnimalSpeciesId, number> = { chicken: 2, cow: 7, horse: 7 };
 
 export function createDefaultFarm(): FarmState {
   const now = new Date().toISOString();
@@ -70,6 +84,7 @@ function sanitizeFishingState(fishing?: FarmFishingState | null): FarmFishingSta
 export function sanitizeFarmState(farm?: FarmState | null): FarmState {
   if (!farm || !Array.isArray(farm.plots)) return createDefaultFarm();
   const now = new Date().toISOString();
+  const nowMs = Date.parse(now);
   const unlockedPlots = Math.max(INITIAL_PLOTS, Math.min(MAX_PLOTS, Math.floor(farm.unlockedPlots ?? farm.plots.length ?? INITIAL_PLOTS)));
   const defaultPlots: FarmPlotState[] = Array.from({ length: unlockedPlots }, (_, index) => {
     const existing = farm.plots.find((p) => p.plotIndex === index);
@@ -87,21 +102,43 @@ export function sanitizeFarmState(farm?: FarmState | null): FarmState {
   const purchases = farm.dailySeedPurchases?.date === today
     ? farm.dailySeedPurchases
     : { date: today, quantities: {} };
+  const buildingLevels: Partial<Record<FarmBuildingId, number>> = {};
+  for (const buildingId of Object.keys(FARM_BUILDINGS) as FarmBuildingId[]) {
+    if (farm.buildingLevels?.[buildingId] !== undefined) {
+      buildingLevels[buildingId] = farmBuildingLevel(farm.buildingLevels, buildingId);
+    }
+  }
   return {
     buildings: Array.isArray(farm.buildings) ? farm.buildings : [],
+    buildingLevels,
     plots: defaultPlots,
     unlockedPlots,
-    animals: Array.isArray(farm.animals) ? farm.animals.map((animal) => ({
-      ...animal,
-      hunger: typeof animal.hunger === 'number' ? animal.hunger : 100,
-      hydration: typeof animal.hydration === 'number' ? animal.hydration : 100,
-      health: typeof animal.health === 'number' ? animal.health : 100,
-      happiness: typeof animal.happiness === 'number' ? animal.happiness : 100,
-      ageDays: typeof animal.ageDays === 'number' ? animal.ageDays : 0,
-      pregnantUntil: animal.pregnantUntil ?? null,
-      fatherTier: animal.fatherTier ?? null
-    })) : [],
-    eggs: Array.isArray(farm.eggs) ? farm.eggs : [],
+    animals: Array.isArray(farm.animals) ? farm.animals.map((animal) => {
+      // Fazendas antigas não registravam a idade. O tempo desde a aquisição
+      // evita que galinhas compradas há dias continuem presas na fase filhote.
+      const acquiredAt = Date.parse(animal.acquiredAt);
+      const ageFromAcquisition = Number.isFinite(acquiredAt)
+        ? Math.max(0, (nowMs - acquiredAt) / DAY_MS)
+        : 0;
+      return {
+        ...animal,
+        hunger: typeof animal.hunger === 'number' ? animal.hunger : 100,
+        hydration: typeof animal.hydration === 'number' ? animal.hydration : 100,
+        health: typeof animal.health === 'number' ? animal.health : 100,
+        happiness: typeof animal.happiness === 'number' ? animal.happiness : 100,
+        ageDays: Math.max(typeof animal.ageDays === 'number' ? animal.ageDays : 0, ageFromAcquisition),
+        lastEggAt: typeof animal.lastEggAt === 'string' ? animal.lastEggAt : null,
+        pregnantUntil: animal.pregnantUntil ?? null,
+        fatherTier: animal.fatherTier ?? null
+      };
+    }) : [],
+    eggs: Array.isArray(farm.eggs)
+      ? farm.eggs.filter((egg) => egg && typeof egg.id === 'string' && typeof egg.motherId === 'string').map((egg) => ({
+          ...egg,
+          hatchAt: typeof egg.hatchAt === 'string' ? egg.hatchAt : null,
+          fatherTier: egg.fatherTier ?? null
+        }))
+      : [],
     storage: farm.storage && typeof farm.storage === 'object' ? farm.storage : {},
     seeds: farm.seeds ?? { corn: 3, wheat: 3, carrot: 3 },
     dailySeedPurchases: purchases,
@@ -124,18 +161,60 @@ function fail(farm: FarmState, gold: number, error: string): FarmOperationResult
   return { ok: false, error, farm, gold };
 }
 
+function createFarmEgg(hen: OwnedAnimal, rooster: OwnedAnimal | undefined, laidAt: number): FarmEgg {
+  const fertilized = Boolean(rooster) && Math.random() < 0.45;
+  return {
+    id: `egg-${randomUUID().slice(0, 10)}`,
+    motherId: hen.id,
+    laidAt: new Date(laidAt).toISOString(),
+    fertilized,
+    hatchAt: null,
+    tier: hen.tier,
+    fatherTier: fertilized ? rooster?.tier ?? null : null
+  };
+}
+
 export function processBuyBuilding(currentFarm: FarmState, currentGold: number, buildingId: FarmBuildingId): FarmOperationResult {
   const farm = sanitizeFarmState(currentFarm);
   const def = FARM_BUILDINGS[buildingId];
   if (!def) return fail(farm, currentGold, 'Construção desconhecida.');
   if (farm.buildings.includes(buildingId)) return fail(farm, currentGold, `Você já construiu o ${def.name}.`);
   if (currentGold < def.cost) return fail(farm, currentGold, `Ouro insuficiente para construir ${def.name}. Requer ${def.cost} ouro.`);
+  const level = FARM_BUILDING_LEVELS[buildingId][0]!;
   return {
     ok: true,
     farm: { ...farm, buildings: [...farm.buildings, buildingId],
+      buildingLevels: { ...farm.buildingLevels, [buildingId]: level.level },
       animalCare: { ...farm.animalCare, [buildingId]: { feed: 0, water: 0 } } },
     gold: currentGold - def.cost,
-    message: `${def.name} construído! A instalação já possui espaço para comedouro e bebedouro.`
+    message: `${def.name} construído! Nível 1 com capacidade para ${level.capacity} animais.`
+  };
+}
+
+export function processUpgradeBuilding(currentFarm: FarmState, currentGold: number, buildingId: FarmBuildingId): FarmOperationResult {
+  const farm = sanitizeFarmState(currentFarm);
+  const def = FARM_BUILDINGS[buildingId];
+  if (!def) return fail(farm, currentGold, 'Construção desconhecida.');
+  if (!farm.buildings.includes(buildingId)) return fail(farm, currentGold, `Construa o ${def.name} antes de ampliá-lo.`);
+  const currentLevel = farmBuildingLevel(farm.buildingLevels, buildingId);
+  if (currentLevel >= FARM_BUILDING_MAX_LEVEL) {
+    return fail(farm, currentGold, `O ${def.name} já está no nível máximo.`);
+  }
+  const nextLevel = FARM_BUILDING_LEVELS[buildingId][currentLevel];
+  if (!nextLevel) return fail(farm, currentGold, `O ${def.name} já está no nível máximo.`);
+  const cost = farmBuildingUpgradeCost(farm.buildingLevels, buildingId);
+  if (cost === null) return fail(farm, currentGold, `O ${def.name} já está no nível máximo.`);
+  if (currentGold < cost) {
+    return fail(farm, currentGold, `Ouro insuficiente para ampliar o ${def.name}. Requer ${cost} ouro.`);
+  }
+  return {
+    ok: true,
+    farm: {
+      ...farm,
+      buildingLevels: { ...farm.buildingLevels, [buildingId]: nextLevel.level }
+    },
+    gold: currentGold - cost,
+    message: `${nextLevel.title} concluído! O ${def.name} agora abriga até ${nextLevel.capacity} animais.`
   };
 }
 
@@ -144,20 +223,38 @@ export function processBuyAnimal(currentFarm: FarmState, currentGold: number, an
   const def = FARM_ANIMALS[animalId];
   if (!def) return fail(farm, currentGold, 'Animal não encontrado no catálogo.');
   if (!farm.buildings.includes(def.requiredBuilding)) return fail(farm, currentGold, `Você precisa construir o ${def.requiredBuildingName} antes de comprar este animal.`);
-  const buildingDef = FARM_BUILDINGS[def.requiredBuilding];
+  const capacity = farmBuildingCapacity(farm.buildingLevels, def.requiredBuilding);
   const currentInBuilding = farm.animals.filter((a) => a.buildingId === def.requiredBuilding);
-  if (currentInBuilding.length >= buildingDef.capacity) return fail(farm, currentGold, `${def.requiredBuildingName} está lotado! Capacidade máxima: ${buildingDef.capacity} animais.`);
+  if (currentInBuilding.length >= capacity) return fail(farm, currentGold, `${def.requiredBuildingName} está lotado! Capacidade máxima: ${capacity} animais.`);
   if (currentGold < def.cost) return fail(farm, currentGold, `Ouro insuficiente. ${def.name} custa ${def.cost} ouro.`);
+  const now = Date.now();
   const newAnimal: OwnedAnimal = {
     id: `animal-${randomUUID().slice(0, 8)}`, definitionId: def.id,
     name: customName?.trim() || def.name, species: def.species, gender: def.gender,
-    tier: def.tier, buildingId: def.requiredBuilding, acquiredAt: new Date().toISOString(),
-    hunger: 100, hydration: 100, health: 100, happiness: 100, ageDays: 0
+    tier: def.tier, buildingId: def.requiredBuilding, acquiredAt: new Date(now).toISOString(),
+    hunger: 100, hydration: 100, health: 100, happiness: 100,
+    ageDays: ADULT_AGE_DAYS[def.species],
+    lastEggAt: def.species === 'chicken' && def.gender === 'female' ? new Date(now).toISOString() : null
   };
+  const eggs = [...(farm.eggs ?? [])];
+  // A galinha comprada já chega adulta e presenteia o rancho com o primeiro ovo.
+  if (def.species === 'chicken' && def.gender === 'female' && eggs.length < farmEggCapacity(farm.buildingLevels)) {
+    const rooster = farm.animals.find((animal) =>
+      animal.species === 'chicken' &&
+      animal.gender === 'male' &&
+      animal.buildingId === 'coop' &&
+      (animal.ageDays ?? 0) >= MATURE_AGE_DAYS.chicken &&
+      (animal.health ?? 100) >= 50
+    );
+    eggs.push(createFarmEgg(newAnimal, rooster, now));
+  }
   return {
-    ok: true, farm: { ...farm, animals: [...farm.animals, newAnimal] },
+    ok: true,
+    farm: { ...farm, animals: [...farm.animals, newAnimal], eggs },
     gold: currentGold - def.cost,
-    message: `${def.name} adquirido(a) e alojado(a) no ${def.requiredBuildingName}!`
+    message: def.species === 'chicken' && def.gender === 'female'
+      ? `${def.name} adquirida e alojada no ${def.requiredBuildingName}! Ela já botou o primeiro ovo.`
+      : `${def.name} adquirido(a) e alojado(a) no ${def.requiredBuildingName}!`
   };
 }
 
@@ -362,8 +459,9 @@ export function processFarmCycles(currentFarm: FarmState): FarmState {
       if (!dayChanged) continue;
       const males = animals.filter((animal) => animal.gender === 'male');
       for (const female of animals.filter((animal) => animal.gender === 'female' && animal.species !== 'chicken')) {
-        if ((female.ageDays ?? 0) < 7 || (female.health ?? 100) < 65 || (female.happiness ?? 100) < 65 || (female.hunger ?? 100) < 50 || (female.hydration ?? 100) < 50 || female.pregnantUntil) continue;
-        const male = males.find((candidate) => candidate.species === female.species && candidate.buildingId === female.buildingId && (candidate.ageDays ?? 0) >= 7 && (candidate.health ?? 100) >= 65 && (candidate.happiness ?? 100) >= 65);
+        const matureAge = MATURE_AGE_DAYS[female.species];
+        if ((female.ageDays ?? 0) < matureAge || (female.health ?? 100) < 65 || (female.happiness ?? 100) < 65 || (female.hunger ?? 100) < 50 || (female.hydration ?? 100) < 50 || female.pregnantUntil) continue;
+        const male = males.find((candidate) => candidate.species === female.species && candidate.buildingId === female.buildingId && (candidate.ageDays ?? 0) >= matureAge && (candidate.health ?? 100) >= 65 && (candidate.happiness ?? 100) >= 65);
         if (male && Math.random() < 0.12) {
           const gestationHours = female.species === 'cow' ? 72 : 48;
           female.pregnantUntil = new Date(hourAt + gestationHours * 3_600_000).toISOString();
@@ -371,34 +469,53 @@ export function processFarmCycles(currentFarm: FarmState): FarmState {
         }
       }
     }
+  }
 
-    for (const hen of animals.filter((animal) => animal.species === 'chicken' && animal.gender === 'female' && (animal.ageDays ?? 0) >= 1 && (animal.health ?? 100) >= 50 && (animal.happiness ?? 100) >= 40)) {
-      let lastEggAt = eggs.filter((egg) => egg.motherId === hen.id).reduce((latest, egg) => Math.max(latest, Date.parse(egg.laidAt)), 0);
-      for (let hour = 1; hour <= elapsedHours; hour += 1) {
-        const laidAt = simulationStart + hour * 3_600_000;
-        if (laidAt - lastEggAt < 4 * 3_600_000) continue;
-        const rooster = animals.find((animal) => animal.species === 'chicken' && animal.gender === 'male' && animal.buildingId === hen.buildingId && (animal.ageDays ?? 0) >= 1 && (animal.health ?? 100) >= 50);
-        const fertilized = Boolean(rooster) && Math.random() < 0.45;
-        const egg = {
-          id: 'egg-' + randomUUID().slice(0, 10), motherId: hen.id,
-          laidAt: new Date(laidAt).toISOString(), fertilized,
-          hatchAt: null as string | null,
-          tier: hen.tier, fatherTier: fertilized ? rooster?.tier ?? null : null,
-          clutchId: null as string | null, hatchChance: null as number | null
-        };
-        eggs.push(egg);
-        if (fertilized) {
-          const pending = eggs.filter((item) => item.motherId === hen.id && item.fertilized && !item.hatchAt);
-          if (pending.length >= 8) {
-            const clutchId = 'clutch-' + randomUUID().slice(0, 8);
-            const hatchAt = new Date(laidAt + 24 * 3_600_000).toISOString();
-            const chance = 0.75;
-            const ids = new Set(pending.slice(-8).map((item) => item.id));
-            eggs = eggs.map((item) => ids.has(item.id) ? { ...item, clutchId, hatchAt, hatchChance: chance } : item);
-          }
-        }
-        lastEggAt = laidAt;
+  // A postura usa intervalos exatos em minutos, independentes da hora cheia.
+  // Assim os ovos aparecem mesmo em sessões curtas, sem esperar horas.
+  if (farm.buildings.includes('coop') && animals.length > 0) {
+    const roosters = animals.filter((animal) =>
+      animal.species === 'chicken' &&
+      animal.gender === 'male' &&
+      (animal.ageDays ?? 0) >= MATURE_AGE_DAYS.chicken &&
+      (animal.health ?? 100) >= 50
+    );
+    const eggLimit = farmEggCapacity(farm.buildingLevels);
+    const layingHens = animals.filter((animal) =>
+      animal.species === 'chicken' &&
+      animal.gender === 'female' &&
+      animal.buildingId === 'coop' &&
+      (animal.ageDays ?? 0) >= MATURE_AGE_DAYS.chicken &&
+      (animal.health ?? 100) >= 50 &&
+      (animal.happiness ?? 100) >= 40
+    );
+
+    for (const hen of layingHens) {
+      if (eggs.length >= eggLimit) break;
+      const index = animals.findIndex((animal) => animal.id === hen.id);
+      const current = index >= 0 ? animals[index] : undefined;
+      if (!current) continue;
+
+      const latestEggAt = eggs
+        .filter((egg) => egg.motherId === current.id)
+        .reduce((latest, egg) => Math.max(latest, Date.parse(egg.laidAt)), 0);
+      const storedLastAt = Date.parse(current.lastEggAt ?? '');
+      const acquiredAt = Date.parse(current.acquiredAt);
+      let lastLaidAt = Math.max(
+        Number.isFinite(storedLastAt) ? storedLastAt : 0,
+        Number.isFinite(latestEggAt) ? latestEggAt : 0,
+        Number.isFinite(acquiredAt) ? acquiredAt : 0
+      );
+      if (lastLaidAt <= 0) lastLaidAt = now - FARM_EGG_INTERVAL_MS;
+
+      let nextLayAt = lastLaidAt + FARM_EGG_INTERVAL_MS;
+      const rooster = roosters.find((candidate) => candidate.buildingId === current.buildingId);
+      while (nextLayAt <= now && eggs.length < eggLimit) {
+        eggs.push(createFarmEgg(current, rooster, nextLayAt));
+        lastLaidAt = nextLayAt;
+        nextLayAt += FARM_EGG_INTERVAL_MS;
       }
+      animals[index] = { ...current, lastEggAt: new Date(lastLaidAt).toISOString() };
     }
   }
 
@@ -413,28 +530,30 @@ export function processFarmCycles(currentFarm: FarmState): FarmState {
     return upgrade && Math.random() < upgrade.chance ? upgrade.tier : base;
   };
   const remainingEggs: FarmEgg[] = [];
+  let coopAnimals = animals.filter((animal) => animal.buildingId === 'coop').length;
+  const coopCapacity = farmBuildingCapacity(farm.buildingLevels, 'coop');
   for (const egg of eggs) {
     if (!egg.fertilized || !egg.hatchAt || Date.parse(egg.hatchAt) > now) {
       remainingEggs.push(egg);
       continue;
     }
-    if (animals.filter((animal) => animal.buildingId === 'coop').length >= FARM_BUILDINGS.coop.capacity) {
+    if (coopAnimals >= coopCapacity) {
       remainingEggs.push(egg);
       continue;
     }
-    if (egg.clutchId && Math.random() > (egg.hatchChance ?? 0.75)) continue;
     const tier = improveTier(egg.tier, egg.fatherTier);
     const gender = Math.random() < 0.5 ? 'female' : 'male';
     animals.push({
       id: 'animal-' + randomUUID().slice(0, 8), definitionId: gender === 'female' ? 'chicken-female' : 'chicken-male',
       name: gender === 'female' ? 'Pintinha' : 'Pintinho', species: 'chicken', gender, tier,
       buildingId: 'coop', acquiredAt: new Date(now).toISOString(),
-      hunger: 100, hydration: 100, health: 100, happiness: 100, ageDays: 0
+      hunger: 100, hydration: 100, health: 100, happiness: 100, ageDays: 0, lastEggAt: null
     });
+    coopAnimals += 1;
   }
 
   for (const mother of [...animals].filter((animal) => animal.gender === 'female' && animal.species !== 'chicken' && animal.pregnantUntil && Date.parse(animal.pregnantUntil) <= now)) {
-    const capacity = FARM_BUILDINGS[mother.buildingId].capacity;
+    const capacity = farmBuildingCapacity(farm.buildingLevels, mother.buildingId);
     if (animals.filter((animal) => animal.buildingId === mother.buildingId).length >= capacity) continue;
     const gender = Math.random() < 0.5 ? 'female' : 'male';
     const tier = improveTier(mother.tier, mother.fatherTier);
@@ -443,7 +562,7 @@ export function processFarmCycles(currentFarm: FarmState): FarmState {
       definitionId: mother.species + '-' + (gender === 'female' ? 'female' : 'male'),
       name: mother.species === 'cow' ? 'Bezerro' : 'Potro', species: mother.species,
       gender, tier, buildingId: mother.buildingId, acquiredAt: new Date(now).toISOString(),
-      hunger: 100, hydration: 100, health: 100, happiness: 100, ageDays: 0
+      hunger: 100, hydration: 100, health: 100, happiness: 100, ageDays: 0, lastEggAt: null
     });
     mother.pregnantUntil = null;
     mother.fatherTier = null;
@@ -466,20 +585,58 @@ export function processFarmCycles(currentFarm: FarmState): FarmState {
   return { ...farmAfterNeeds, plots, lastNeedsAt };
 }
 
- 
-/** Expansão permanente salva no estado da fazenda. */
-
 export function processCollectEgg(currentFarm: FarmState, currentGold: number, eggId: string): FarmOperationResult {
   const farm = sanitizeFarmState(currentFarm);
-  const egg = (farm.eggs ?? []).find((item) => item.id === eggId);
-  if (!egg) return fail(farm, currentGold, 'Este ovo não está mais no ninho. Atualize a fazenda.');
-  if (egg.fertilized && egg.clutchId) return fail(farm, currentGold, 'Este ovo faz parte de uma ninhada em incubação e não pode ser recolhido.');
-  if (egg.fertilized) return fail(farm, currentGold, 'Ovo fecundado reservado: aguarde a galinha completar oito ovos para iniciar a chocagem.');
-  const eggs = (farm.eggs ?? []).filter((item) => item.id !== eggId);
-  const storage = { ...farm.storage, 'egg-unfertilized': (farm.storage['egg-unfertilized'] ?? 0) + 1 };
-  return { ok: true, farm: { ...farm, eggs, storage }, gold: currentGold, message: 'Ovo recolhido e guardado no estoque!' };
+  const eggs = [...(farm.eggs ?? [])];
+  const index = eggs.findIndex((egg) => egg.id === eggId);
+  if (index < 0) return fail(farm, currentGold, 'Este ovo não está mais no galinheiro.');
+  const egg = eggs[index]!;
+  const hatchAt = egg.hatchAt ? Date.parse(egg.hatchAt) : Number.NaN;
+  if (egg.fertilized && Number.isFinite(hatchAt) && hatchAt > Date.now()) {
+    return fail(farm, currentGold, 'Este ovo está chocando. Aguarde o pintinho nascer para recolhê-lo.');
+  }
+  eggs.splice(index, 1);
+  return {
+    ok: true,
+    farm: {
+      ...farm,
+      eggs,
+      storage: {
+        ...farm.storage,
+        [FARM_EGG_ITEM_KEY]: (farm.storage[FARM_EGG_ITEM_KEY] ?? 0) + 1
+      }
+    },
+    gold: currentGold,
+    message: 'Ovo caipira recolhido e guardado no armazém.'
+  };
 }
 
+export function processIncubateEgg(currentFarm: FarmState, currentGold: number, eggId: string): FarmOperationResult {
+  const farm = sanitizeFarmState(currentFarm);
+  if (!farm.buildings.includes('coop')) return fail(farm, currentGold, 'Construa um galinheiro antes de chocar ovos.');
+  const eggs = [...(farm.eggs ?? [])];
+  const index = eggs.findIndex((egg) => egg.id === eggId);
+  if (index < 0) return fail(farm, currentGold, 'Este ovo não está mais no galinheiro.');
+  const egg = eggs[index]!;
+  if (!egg.fertilized) return fail(farm, currentGold, 'Ovos comuns não podem ser chocados. Recolha-o para o armazém.');
+  const hatchAt = egg.hatchAt ? Date.parse(egg.hatchAt) : Number.NaN;
+  if (Number.isFinite(hatchAt) && hatchAt > Date.now()) {
+    return fail(farm, currentGold, 'Este ovo já está na chocadeira.');
+  }
+  if (Number.isFinite(hatchAt) && hatchAt <= Date.now()) {
+    return fail(farm, currentGold, 'Este ovo já está pronto para nascer. Aguarde a próxima sincronização.');
+  }
+  eggs[index] = { ...egg, hatchAt: new Date(Date.now() + FARM_EGG_INCUBATION_MS).toISOString() };
+  return {
+    ok: true,
+    farm: { ...farm, eggs },
+    gold: currentGold,
+    message: `Ovo fértil colocado na chocadeira! O pintinho nasce em ${Math.round(FARM_EGG_INCUBATION_MS / 60_000)} minutos, se houver espaço no galinheiro.`
+  };
+}
+
+ 
+/** Expansão permanente salva no estado da fazenda. */
 export function processExpandFarm(currentFarm: FarmState, currentGold: number): FarmOperationResult {
   const farm = sanitizeFarmState(currentFarm);
   const current = farm.plots.length;

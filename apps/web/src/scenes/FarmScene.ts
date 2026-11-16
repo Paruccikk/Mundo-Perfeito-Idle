@@ -9,7 +9,16 @@ import type {
   FarmState,
   OwnedAnimal
 } from '@mundo-perfeito/shared';
-import { FARM_ANIMALS, FARM_BUILDINGS, FARM_CROPS } from '@mundo-perfeito/shared';
+import {
+  FARM_ANIMALS,
+  FARM_BUILDINGS,
+  FARM_CROPS,
+  FARM_EGG_INCUBATION_MS,
+  FARM_EGG_INTERVAL_MS,
+  farmBuildingLevel,
+  farmBuildingLevelDefinition,
+  farmEggCapacity
+} from '@mundo-perfeito/shared';
 import { api } from '../api';
 import { sfxClick } from '../audio';
 import type { GameHud } from '../ui/hud';
@@ -265,14 +274,23 @@ export class FarmScene extends Phaser.Scene {
     };
   }
 
+  /** Escala visual base do abrigo multiplicada pelas ampliações compradas. */
+  private buildingArtScale(buildingId: FarmBuildingId): number {
+    const level = farmBuildingLevel(this.farm?.buildingLevels, buildingId);
+    const base = buildingId === 'coop' ? 1.55 : 1.48;
+    return base * (1 + (level - 1) * 0.12);
+  }
+
   /** Evita que o personagem atravesse as fachadas principais das construções. */
   private isBlockedByStructure(x: number, y: number): boolean {
+    const extra = (buildingId: FarmBuildingId): number =>
+      1 + (farmBuildingLevel(this.farm?.buildingLevels, buildingId) - 1) * 0.12;
     const structures: Array<{ col: number; row: number; halfW: number; halfH: number }> = [
       { col: 23, row: 9, halfW: 145, halfH: 112 },
       { col: 7, row: 10, halfW: 150, halfH: 110 },
-      { col: BUILDING_LAYOUTS.coop.col, row: BUILDING_LAYOUTS.coop.row, halfW: 150, halfH: 120 },
-      { col: BUILDING_LAYOUTS.corral.col, row: BUILDING_LAYOUTS.corral.row, halfW: 175, halfH: 125 },
-      { col: BUILDING_LAYOUTS.stable.col, row: BUILDING_LAYOUTS.stable.row, halfW: 185, halfH: 135 }
+      { col: BUILDING_LAYOUTS.coop.col, row: BUILDING_LAYOUTS.coop.row, halfW: 150 * extra('coop'), halfH: 120 * extra('coop') },
+      { col: BUILDING_LAYOUTS.corral.col, row: BUILDING_LAYOUTS.corral.row, halfW: 175 * extra('corral'), halfH: 125 * extra('corral') },
+      { col: BUILDING_LAYOUTS.stable.col, row: BUILDING_LAYOUTS.stable.row, halfW: 185 * extra('stable'), halfH: 135 * extra('stable') }
     ];
     return structures.some((item) => {
       const point = this.iso(item.col, item.row);
@@ -338,9 +356,15 @@ export class FarmScene extends Phaser.Scene {
   private computeFarmSignature(farm: FarmState | null): string {
     if (!farm) return '';
     const buildings = [...farm.buildings].sort().join(',');
+    const levels = (Object.keys(farm.buildingLevels ?? {}) as FarmBuildingId[])
+      .sort()
+      .map((buildingId) => `${buildingId}:${farmBuildingLevel(farm.buildingLevels, buildingId)}`)
+      .join(',');
     const animals = farm.animals.map((animal) => animal.id).join(',');
-    const eggs = (farm.eggs ?? []).map((egg) => `${egg.id}:${egg.fertilized ? 1 : 0}:${egg.clutchId ?? ''}:${egg.hatchAt ?? ''}`).join(',');
-    return `${buildings}|${animals}|${eggs}`;
+    const eggs = (farm.eggs ?? [])
+      .map((egg) => `${egg.id}:${egg.fertilized ? 1 : 0}:${egg.hatchAt ?? ''}`)
+      .join(',');
+    return `${buildings}|${levels}|${animals}|${eggs}`;
   }
 
   private handleFarmUpdated(response: FarmResponse): void {
@@ -1396,13 +1420,15 @@ export class FarmScene extends Phaser.Scene {
       const layout = BUILDING_LAYOUTS[buildingId];
       const point = this.iso(layout.col, layout.row);
       if (owned.has(buildingId)) {
+        const level = farmBuildingLevel(this.farm?.buildingLevels, buildingId);
         const art = this.createBuildingArt(buildingId, point.x, point.y);
-        art.setScale(buildingId === 'coop' ? 1.55 : 1.48);
+        // A base do rancho já é grande; cada ampliação aumenta o abrigo em 12%.
+        art.setScale(this.buildingArtScale(buildingId));
         art.setDepth(2000 + point.y);
         this.world.add(art);
         this.buildingObjects.push(art);
 
-        const badge = this.createBuildingBadge(buildingId, point.x, point.y);
+        const badge = this.createBuildingBadge(buildingId, point.x, point.y, level);
         this.world.add(badge);
         this.buildingObjects.push(badge);
       } else {
@@ -1465,11 +1491,13 @@ export class FarmScene extends Phaser.Scene {
   private createBuildingBadge(
     buildingId: FarmBuildingId,
     x: number,
-    y: number
+    y: number,
+    level = 1
   ): Phaser.GameObjects.Container {
     const definition = FARM_BUILDINGS[buildingId];
     // O estábulo possui piquete e cochos baixos; a placa desce para não cobrir os cavalos.
-    const badgeOffset = buildingId === 'stable' ? 220 : buildingId === 'corral' ? 190 : 170;
+    const baseOffset = buildingId === 'stable' ? 220 : buildingId === 'corral' ? 190 : 170;
+    const badgeOffset = Math.round(baseOffset * (1 + (level - 1) * 0.12));
     const badge = this.add.container(x, y + badgeOffset).setDepth(2000 + y + badgeOffset + 14);
     const graphics = this.add.graphics();
     graphics.fillStyle(0x263a1e, 0.22);
@@ -1505,8 +1533,13 @@ export class FarmScene extends Phaser.Scene {
       const farm = this.farm;
       const count = farm?.animals.filter((animal) => animal.buildingId === buildingId).length ?? 0;
       const care = farm?.animalCare?.[buildingId] ?? { feed: 0, water: 0 };
+      const currentLevel = farmBuildingLevel(farm?.buildingLevels, buildingId);
+      const capacity = farmBuildingLevelDefinition(farm?.buildingLevels, buildingId).capacity;
+      const coopLine = buildingId === 'coop'
+        ? `\nOvos: ${farm?.eggs?.length ?? 0}/${farmEggCapacity(farm?.buildingLevels)} · clique para abrir a chocadeira.`
+        : '\nClique para abrir o mercado do rancho.';
       this.showHoverTip(
-        `${definition.name} · ${count}/${definition.capacity} animais\nRação: ${care.feed}/30 · Água: ${care.water}/30\nClique para abrir o mercado do rancho.`,
+        `${definition.name} · Nível ${currentLevel} · ${count}/${capacity} animais\nRação: ${care.feed}/30 · Água: ${care.water}/30${coopLine}`,
         pointer.x,
         pointer.y
       );
@@ -1522,7 +1555,7 @@ export class FarmScene extends Phaser.Scene {
       ) => {
         event.stopPropagation();
         sfxClick();
-        this.openMarket();
+        this.openMarket(buildingId === 'coop' ? 'eggs' : 'buildings');
       }
     );
 
@@ -1535,7 +1568,9 @@ export class FarmScene extends Phaser.Scene {
     for (const badge of this.buildingBadges) {
       const definition = FARM_BUILDINGS[badge.buildingId];
       const count = this.farm?.animals.filter((animal) => animal.buildingId === badge.buildingId).length ?? 0;
-      badge.label.setText(`${definition.name.toUpperCase()} · ${count}/${definition.capacity}`);
+      const level = farmBuildingLevel(this.farm?.buildingLevels, badge.buildingId);
+      const capacity = farmBuildingLevelDefinition(this.farm?.buildingLevels, badge.buildingId).capacity;
+      badge.label.setText(`${definition.name.toUpperCase()} · N${level} · ${count}/${capacity}`);
     }
   }
 
@@ -1551,7 +1586,7 @@ export class FarmScene extends Phaser.Scene {
     for (const trough of troughs) {
       const layout = BUILDING_LAYOUTS[trough.buildingId];
       const anchor = this.iso(layout.col, layout.row);
-      const buildingScale = trough.buildingId === 'coop' ? 1.55 : 1.48;
+      const buildingScale = this.buildingArtScale(trough.buildingId);
       const x = anchor.x + trough.x * buildingScale;
       const y = anchor.y + trough.y * buildingScale;
       const care = this.farm?.animalCare?.[trough.buildingId] ?? { feed: 0, water: 0 };
@@ -1592,7 +1627,7 @@ export class FarmScene extends Phaser.Scene {
       const index = counters[animal.buildingId];
       counters[animal.buildingId] += 1;
 
-      const brooding = animal.species === 'chicken' && animal.gender === 'female' && (this.farm?.eggs ?? []).some((egg) => egg.motherId === animal.id && Boolean(egg.clutchId && egg.hatchAt));
+      const brooding = animal.species === 'chicken' && animal.gender === 'female' && (this.farm?.eggs ?? []).some((egg) => egg.motherId === animal.id && Boolean(egg.hatchAt));
       const pregnant = Boolean(animal.pregnantUntil);
       const slot = brooding ? { x: 0, y: 112 } : this.animalSlot(animal.species, index);
       const visual = createAnimalVisual(this, {
@@ -1693,9 +1728,14 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private spawnEggs(): void {
-    if (!this.farm?.buildings.includes('coop')) return;
+    const farm = this.farm;
+    if (!farm?.buildings.includes('coop')) return;
     const anchor = this.iso(BUILDING_LAYOUTS.coop.col, BUILDING_LAYOUTS.coop.row);
-    const incubating = (this.farm.eggs ?? []).filter((egg) => egg.clutchId && egg.hatchAt);
+    const eggs = farm.eggs ?? [];
+    const capacity = farmEggCapacity(farm.buildingLevels);
+    const now = Date.now();
+    const incubating = eggs.filter((egg) => egg.fertilized && egg.hatchAt);
+
     if (incubating.length) {
       const nest = this.add.graphics();
       nest.fillStyle(0x67401f, 0.95);
@@ -1707,24 +1747,41 @@ export class FarmScene extends Phaser.Scene {
       nest.setDepth(1800 + anchor.y + 112);
       this.world.add(nest);
       this.livestockObjects.push(nest);
-      const hatchAt = Math.max(...incubating.map((egg) => Date.parse(egg.hatchAt ?? '')));
-      const remaining = Math.max(0, hatchAt - Date.now());
-      const hours = Math.floor(remaining / 3_600_000);
-      const minutes = Math.floor((remaining % 3_600_000) / 60_000);
-      const timer = this.add.text(anchor.x, anchor.y + 157, 'GALINHA CHOCANDO · ' + hours + 'h ' + minutes + 'min', {
-        fontFamily: RANCH_FONT_BODY, fontSize: '9px', fontStyle: 'bold', color: '#fff0bd',
-        backgroundColor: 'rgba(48, 29, 14, 0.9)', padding: { x: 7, y: 4 }
-      }).setOrigin(0.5).setDepth(7200 + anchor.y);
+      const hatchAt = Math.min(...incubating.map((egg) => Date.parse(egg.hatchAt ?? '')));
+      const remaining = Math.max(0, hatchAt - now);
+      const timer = this.add.text(
+        anchor.x,
+        anchor.y + 157,
+        remaining > 0 ? `CHOCADEIRA · ${formatRemaining(remaining)}` : 'CHOCADEIRA · PRONTO!',
+        {
+          fontFamily: RANCH_FONT_BODY, fontSize: '9px', fontStyle: 'bold', color: '#fff0bd',
+          backgroundColor: 'rgba(48, 29, 14, 0.9)', padding: { x: 7, y: 4 }
+        }
+      ).setOrigin(0.5).setDepth(7200 + anchor.y);
       this.world.add(timer);
       this.livestockObjects.push(timer);
     }
-    (this.farm.eggs ?? []).forEach((egg, index) => {
-      const x = egg.clutchId ? anchor.x - 54 + (index % 4) * 36 : anchor.x - 190 + (index % 4) * 112;
-      const y = egg.clutchId ? anchor.y + 110 + Math.floor(index / 4) * 12 : anchor.y + 150 + Math.floor(index / 4) * 54;
-      const reserved = Boolean(egg.clutchId && egg.hatchAt);
-      const status = reserved
-        ? 'EM CHOCA'
-        : egg.fertilized ? 'FECUNDADO' : 'RECOLHER';
+
+    if (eggs.length === 0) return;
+
+    let nestIndex = 0;
+    let yardIndex = 0;
+    eggs.forEach((egg) => {
+      const hatchAt = egg.hatchAt ? Date.parse(egg.hatchAt) : Number.NaN;
+      const isIncubating = egg.fertilized && Number.isFinite(hatchAt);
+      const isReady = isIncubating && hatchAt <= now;
+      const x = isIncubating
+        ? anchor.x - 70 + (nestIndex % 6) * 28
+        : anchor.x - 180 + (yardIndex % 10) * 40;
+      const y = isIncubating
+        ? anchor.y + 108 + Math.floor(nestIndex / 6) * 10
+        : anchor.y + 154 + Math.floor(yardIndex / 10) * 34;
+      if (isIncubating) nestIndex += 1;
+      else yardIndex += 1;
+
+      const status = isReady
+        ? 'PRONTO'
+        : isIncubating ? 'CHOCANDO' : egg.fertilized ? 'FÉRTIL' : 'RECOLHER';
       const item = this.add.container(x, y);
       const graphics = this.add.graphics();
       graphics.fillStyle(0x263a1e, 0.22);
@@ -1733,22 +1790,33 @@ export class FarmScene extends Phaser.Scene {
       graphics.fillEllipse(0, 0, 15, 20);
       graphics.fillStyle(0xffffff, 0.62);
       graphics.fillEllipse(-3, -5, 4, 6);
-      graphics.lineStyle(1.4, reserved ? 0x8bd18b : egg.fertilized ? 0xb89a52 : 0xd8cbb0, 1);
+      graphics.lineStyle(1.4, isReady ? 0x8bd18b : isIncubating ? 0xf3c86b : egg.fertilized ? 0xb89a52 : 0xd8cbb0, 1);
       graphics.strokeEllipse(0, 0, 15, 20);
       item.add(graphics);
       const label = this.add.text(0, 16, status, {
-        fontFamily: RANCH_FONT_BODY, fontSize: '8px', color: reserved ? '#b9efaa' : egg.fertilized ? '#f3d78b' : '#fff4d8',
+        fontFamily: RANCH_FONT_BODY, fontSize: '8px',
+        color: isReady ? '#b9efaa' : isIncubating ? '#f8d98a' : egg.fertilized ? '#f3d78b' : '#fff4d8',
         backgroundColor: 'rgba(30, 23, 13, 0.88)', padding: { x: 4, y: 2 }
       }).setOrigin(0.5, 0);
       item.add(label);
-      item.setSize(42, 42).setInteractive(new Phaser.Geom.Rectangle(-21, -10, 42, 42), Phaser.Geom.Rectangle.Contains);
+      item.setSize(46, 52).setInteractive(new Phaser.Geom.Rectangle(-23, -24, 46, 52), Phaser.Geom.Rectangle.Contains);
+      item.on('pointerover', (pointer: Phaser.Input.Pointer) => {
+        const hint = isIncubating
+          ? isReady
+            ? 'Ovo pronto para nascer! Abra a chocadeira para sincronizar.'
+            : `Ovo chocando · nasce em ${formatRemaining(Math.max(0, hatchAt - Date.now()))}.`
+          : egg.fertilized
+            ? 'Ovo fértil · clique para abrir a chocadeira.'
+            : 'Ovo comum · clique para recolher ao armazém.';
+        this.showHoverTip(`Ovos do galinheiro · ${eggs.length}/${capacity}\n${hint}`, pointer.x, pointer.y);
+      });
+      item.on('pointerout', () => this.hideHoverTip());
       item.on('pointerdown', async (pointer: Phaser.Input.Pointer) => {
         pointer.event.stopPropagation();
-        if (egg.fertilized) {
-          const message = reserved
-            ? 'NINHADA EM CHOCA: a galinha está sentada no ninho. Tempo restante: ' + (egg.hatchAt ? new Date(egg.hatchAt).toLocaleString('pt-BR') : 'em andamento') + '. Ovo protegido, não pode ser recolhido.'
-            : 'Ovo fecundado! A galinha precisa completar oito ovos fecundados para iniciar a chocagem.';
-          this.hud?.pushFeed(message, 'normal');
+        this.hideHoverTip();
+        if (egg.fertilized || egg.hatchAt) {
+          sfxClick();
+          this.openMarket('eggs');
           return;
         }
         try {
@@ -1765,7 +1833,12 @@ export class FarmScene extends Phaser.Scene {
     });
   }
 
-  private openMarket(): void {
+  private openMarket(tab: 'buildings' | 'animals' | 'eggs' | 'seeds' | 'care' = 'buildings'): void {
+    const openShopTab = this.registry.get('openFarmShopTab') as ((target: typeof tab) => void) | undefined;
+    if (openShopTab) {
+      openShopTab(tab);
+      return;
+    }
     const openShop = this.registry.get('openFarmShop') as (() => void) | undefined;
     openShop?.();
   }
@@ -1907,10 +1980,12 @@ export class FarmScene extends Phaser.Scene {
     const pregnancy = animal.pregnantUntil
       ? `Gestação em andamento até ${new Date(animal.pregnantUntil).toLocaleDateString('pt-BR')}.`
       : animal.species === 'chicken'
-        ? 'Postura a cada 4 horas quando adulta e bem cuidada.'
+        ? animal.gender === 'female'
+          ? `Postura: 1 ovo a cada ${Math.round(FARM_EGG_INTERVAL_MS / 60_000)} minutos quando adulta e bem cuidada.`
+          : 'Fecunda as galinhas adultas do galinheiro; os ovos férteis podem ser chocados.'
         : 'Aguardando um parceiro adulto para reprodução.';
     const breeding = animal.species === 'chicken'
-      ? 'Ovos: 45% de chance de fecundação com um galo adulto.'
+      ? `Ovos férteis: 45% de chance com um galo adulto. Chocadeira: ${Math.round(FARM_EGG_INCUBATION_MS / 60_000)} minutos na aba Ovos.`
       : 'Acasalamento: 12% de chance diária com um parceiro adulto.';
 
     const details = this.add.text(0, 77, `${pregnancy}\n${breeding}`, {

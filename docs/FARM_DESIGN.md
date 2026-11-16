@@ -308,10 +308,10 @@ A cria parte do melhor tier entre os pais e pode subir mais um nível conforme a
 
 ### Ovos e reprodução
 
-- Galinhas adultas e em boas condições podem botar um ovo a cada quatro horas simuladas.
+- Galinhas adultas e em boas condições botam um ovo a cada cinco minutos reais, independentemente da duração da sessão.
 - Com um galo adulto saudável no mesmo galinheiro, cada ovo tem 45% de chance de fecundação.
-- Ovos não fecundados permanecem no galinheiro; ovos fecundados chocam após 24 horas e geram pintinhos de sexo aleatório.
-- A eclosão respeita a capacidade do galinheiro. Se estiver cheio, o ovo permanece aguardando espaço.
+- Ovos comuns podem ser recolhidos para o armazém e vendidos. Ovos fecundados só nascem quando o jogador os coloca manualmente na chocadeira.
+- A chocadeira leva três minutos. A eclosão respeita a capacidade do galinheiro: se estiver cheio, o ovo permanece pronto aguardando espaço.
 - Vacas e cavalos adultos podem acasalar com parceiro adulto da mesma espécie e instalação: 12% de chance diária, com gestação de 48 horas para bovinos e 72 horas para equinos.
 - Saúde e felicidade são atualizadas pelo servidor a partir das condições de alimentação e hidratação. A falta de cuidados reduz os indicadores, sem morte punitiva nesta fase.
 
@@ -486,3 +486,67 @@ Viewports validados visualmente: `1600×900`, `430×900` e `844×390`, sem overf
 - `packages/shared/src/index.ts` — catálogo, ranks e tipos compartilhados.
 - `apps/web/src/scenes/CityScene.ts` — abertura/fechamento do painel no lago.
 - `apps/web/src/style.css` — estilos `.fishing-*` e `.fish-art`.
+
+
+## 18. Ampliações, postura e chocadeira (implementado em 16/11/2026)
+
+O rancho ganhou evolução de abrigos e um ciclo de ovos jogável de ponta a ponta. As galinhas agora botam em intervalos curtos e os ovos férteis dependem de uma ação manual do jogador para chocar.
+
+### 18.1 Níveis dos abrigos
+
+Cada instalação possui três níveis. O nível 1 é construído pelo custo original; os níveis 2 e 3 são ampliações pagas e aumentam a capacidade de animais. A arte do abrigo cresce visivelmente a cada nível e a placa mostra `N1`, `N2` ou `N3` com a ocupação atual.
+
+| Abrigo | Nível 1 | Nível 2 | Nível 3 | Custos de ampliação |
+|---|---|---|---:|---:|
+| Galinheiro | 30 animais | 42 animais | 56 animais | 700 / 1.800 |
+| Curral | 20 animais | 28 animais | 38 animais | 1.400 / 3.200 |
+| Estábulo | 12 animais | 18 animais | 26 animais | 2.600 / 5.600 |
+
+Os níveis ficam em `FarmState.buildingLevels` e são sanitizados no servidor. Fazendas antigas sem o campo assumem nível 1. A capacidade é validada na compra de animais, nos nascimentos e na chocagem.
+
+### 18.2 Postura de ovos
+
+- Cada galinha adulta, saudável e feliz bota um ovo a cada **5 minutos reais**, mesmo em sessões curtas.
+- O intervalo é controlado por `OwnedAnimal.lastEggAt`, preservado após a coleta dos ovos.
+- Animais comprados chegam adultos. Galinhas compradas botam o primeiro ovo imediatamente.
+- Fazendas antigas sem idade registrada calculam a idade pela data `acquiredAt`, permitindo que galinhas já compradas voltem a botar.
+- O galinheiro comporta 30, 45 ou 60 ovos conforme o nível. Ao atingir o limite, as galinhas pausam a postura.
+- Com um galo adulto no galinheiro, cada ovo tem 45% de chance de ser fértil.
+
+### 18.3 Chocadeira manual
+
+1. O jogador abre a aba **Ovos** do mercado do rancho.
+2. Ovos comuns podem ser **recolhidos para o armazém** e vendidos por 90 moedas cada (`egg-unfertilized` / “Ovo Caipira”).
+3. Ovos férteis podem ser colocados na chocadeira pelo botão **Chocar**.
+4. A chocagem leva **3 minutos**. O painel mostra a contagem regressiva em tempo real e atualiza sozinho ao terminar.
+5. Quando o tempo acaba, o pintinho nasce na próxima sincronização, desde que o galinheiro tenha espaço. Caso esteja lotado, o ovo fica como “Pronto para nascer” até o jogador ampliar o abrigo ou liberar espaço.
+6. A aba oferece ações em lote para chocar todos os férteis e recolher todos os ovos prontos, além de um botão de atualização manual.
+
+### 18.4 Rotas da API
+
+| Método | Rota | Ação |
+|---|---|---|
+| `POST` | `/api/v1/characters/:id/farm/upgrade-building` | Amplia galinheiro, curral ou estábulo |
+| `POST` | `/api/v1/characters/:id/farm/collect-egg` | Recolhe um ovo para o armazém |
+| `POST` | `/api/v1/characters/:id/farm/incubate-egg` | Coloca um ovo fértil na chocadeira |
+
+Todas usam autenticação, controle otimista por `lastTickAt` e processam os ciclos da fazenda antes da operação. A venda do ovo usa a rota existente `POST /farm/sell-item` com a chave `egg-unfertilized`.
+
+### 18.5 Interface
+
+- **Aba Abrigos:** nível atual, ocupação, barras de nível, custo da próxima ampliação e capacidade futura.
+- **Aba Animais:** capacidade dinâmica do abrigo e aviso para ampliar quando estiver lotado.
+- **Aba Ovos:** cartões por ovo com estado (comum, fértil, chocando, nascendo), contagem regressiva, ações individuais e em lote.
+- **Cena da fazenda:** cada ovo é desenhado no cercado ou no ninho, com rótulo de estado; ovos comuns podem ser recolhidos com um clique, enquanto ovos férteis e em chocagem abrem a aba Ovos. A galinha que está chocando fica sentada no ninho.
+- **Inventário:** seção “Ovos” para os ovos recolhidos.
+
+### 18.6 Arquivos
+
+- `packages/shared/src/index.ts` — níveis, capacidades, custos, tempos e chave do ovo.
+- `apps/api/src/game/farm.ts` — postura contínua, ampliação, coleta, chocagem e eclosão.
+- `apps/api/src/game/characterService.ts` — métodos de serviço e categoria `egg` no inventário.
+- `apps/api/src/routes/characters.ts` — rotas de ampliação, coleta e chocagem.
+- `apps/web/src/ui/farm-shop-panel.ts` — abas Abrigos, Animais e Ovos, contagens e ações em lote.
+- `apps/web/src/ui/inventory-panel.ts` — seção de ovos.
+- `apps/web/src/scenes/FarmScene.ts` — escala por nível, capacidades dinâmicas, ninho e ovos clicáveis.
+- `apps/web/src/style.css` — cartões de ovo, contagens, níveis e responsividade.

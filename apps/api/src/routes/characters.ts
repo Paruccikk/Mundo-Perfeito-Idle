@@ -179,15 +179,6 @@ export function createCharacterRoutes(repository: CharacterRepository) {
     });
 
 
-    app.post('/api/v1/characters/:id/farm/collect-egg', { preHandler: authenticate }, async (request, reply) => {
-      try {
-        const { id } = request.params as { id: string };
-        const body = request.body as { eggId?: string };
-        if (typeof body.eggId !== 'string' || !body.eggId.trim()) return reply.code(400).send({ error: 'egg_id_required', message: 'Ovo inválido.' });
-        return reply.send(await service.collectFarmEgg(id, accountId(request), body.eggId));
-      } catch (error) { return sendError(reply, error); }
-    });
-
     app.post('/api/v1/characters/:id/farm/expand', { preHandler: authenticate }, async (request, reply) => {
       try {
         const { id } = request.params as { id: string };
@@ -210,6 +201,39 @@ export function createCharacterRoutes(repository: CharacterRepository) {
           throw new CharacterError('validation_error', 400, 'Informe uma construção válida (galinheiro, curral ou estábulo).');
         }
         return reply.send(await service.buyFarmBuilding(id, accountId(request), body.buildingId as 'coop' | 'corral' | 'stable'));
+      } catch (error) { return sendError(reply, error); }
+    });
+
+    app.post('/api/v1/characters/:id/farm/upgrade-building', { preHandler: authenticate }, async (request, reply) => {
+      try {
+        const { id } = request.params as { id: string };
+        const body = request.body as { buildingId?: unknown } | null;
+        if (!body || typeof body.buildingId !== 'string' || !['coop', 'corral', 'stable'].includes(body.buildingId)) {
+          throw new CharacterError('validation_error', 400, 'Informe uma construção válida para ampliar.');
+        }
+        return reply.send(await service.upgradeFarmBuilding(id, accountId(request), body.buildingId as 'coop' | 'corral' | 'stable'));
+      } catch (error) { return sendError(reply, error); }
+    });
+
+    app.post('/api/v1/characters/:id/farm/collect-egg', { preHandler: authenticate }, async (request, reply) => {
+      try {
+        const { id } = request.params as { id: string };
+        const body = request.body as { eggId?: unknown } | null;
+        if (!body || typeof body.eggId !== 'string' || body.eggId.length < 1 || body.eggId.length > 64) {
+          throw new CharacterError('validation_error', 400, 'Informe o ovo que deseja recolher.');
+        }
+        return reply.send(await service.collectFarmEgg(id, accountId(request), body.eggId));
+      } catch (error) { return sendError(reply, error); }
+    });
+
+    app.post('/api/v1/characters/:id/farm/incubate-egg', { preHandler: authenticate }, async (request, reply) => {
+      try {
+        const { id } = request.params as { id: string };
+        const body = request.body as { eggId?: unknown } | null;
+        if (!body || typeof body.eggId !== 'string' || body.eggId.length < 1 || body.eggId.length > 64) {
+          throw new CharacterError('validation_error', 400, 'Informe o ovo que deseja chocar.');
+        }
+        return reply.send(await service.incubateFarmEgg(id, accountId(request), body.eggId));
       } catch (error) { return sendError(reply, error); }
     });
 

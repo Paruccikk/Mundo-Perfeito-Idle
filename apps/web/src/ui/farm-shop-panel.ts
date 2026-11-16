@@ -1,18 +1,56 @@
 import {
   FARM_BUILDINGS,
+  FARM_BUILDING_LEVELS,
+  FARM_BUILDING_MAX_LEVEL,
   FARM_ANIMALS,
   FARM_CROPS,
+  FARM_EGG_INCUBATION_MS,
+  FARM_EGG_INTERVAL_MS,
+  farmBuildingCapacity,
+  farmBuildingLevel,
+  farmBuildingLevelDefinition,
+  farmBuildingUpgradeCost,
+  farmEggCapacity,
   type FarmBuildingId,
+  type FarmEgg,
   type FarmState,
   type FarmResponse,
   type CropTypeId,
   type AnimalSpeciesId
 } from '@mundo-perfeito/shared';
 
-type ShopTab = 'buildings' | 'animals' | 'seeds' | 'care';
+export type FarmShopTab = 'buildings' | 'animals' | 'seeds' | 'care' | 'eggs';
+
+export interface FarmShopActions {
+  onBuyBuilding: (buildingId: FarmBuildingId) => Promise<FarmResponse>;
+  onUpgradeBuilding: (buildingId: FarmBuildingId) => Promise<FarmResponse>;
+  onBuyAnimal: (animalId: string) => Promise<FarmResponse>;
+  onBuySeeds: (cropId: CropTypeId, quantity: number) => Promise<FarmResponse>;
+  onCraftFeed: (species: AnimalSpeciesId, quantity: number) => Promise<FarmResponse>;
+  onFillTrough: (buildingId: FarmBuildingId, kind: 'feed' | 'water', quantity: number) => Promise<FarmResponse>;
+  onExpandFarm: () => Promise<FarmResponse>;
+  onCollectEgg: (eggId: string) => Promise<FarmResponse>;
+  onIncubateEgg: (eggId: string) => Promise<FarmResponse>;
+  onRefreshFarm: () => Promise<FarmResponse>;
+  onGoToFarm: () => void;
+  onClose: () => void;
+}
 
 function formatGold(value: number): string {
   return Math.max(0, Math.floor(value)).toLocaleString('pt-BR');
+}
+
+function formatCountdown(milliseconds: number): string {
+  const total = Math.max(0, Math.ceil(milliseconds / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function eggStatus(egg: FarmEgg): 'ready' | 'incubating' | 'hatching' | 'common' {
+  if (!egg.fertilized) return 'common';
+  if (!egg.hatchAt) return 'ready';
+  return Date.parse(egg.hatchAt) <= Date.now() ? 'hatching' : 'incubating';
 }
 
 function make<K extends keyof HTMLElementTagNameMap>(
@@ -40,20 +78,32 @@ function makeTab(icon: string, label: string): HTMLButtonElement {
 export function renderFarmShop(
   root: HTMLElement,
   farmData: FarmResponse,
-  onBuyBuilding: (buildingId: FarmBuildingId) => Promise<FarmResponse>,
-  onBuyAnimal: (animalId: string) => Promise<FarmResponse>,
-  onBuySeeds: (cropId: CropTypeId, quantity: number) => Promise<FarmResponse>,
-  onCraftFeed: (species: AnimalSpeciesId, quantity: number) => Promise<FarmResponse>,
-  onFillTrough: (buildingId: FarmBuildingId, kind: 'feed' | 'water', quantity: number) => Promise<FarmResponse>,
-  onExpandFarm: () => Promise<FarmResponse>,
-  onGoToFarm: () => void,
-  onClose: () => void
+  initialTab: FarmShopTab,
+  actions: FarmShopActions
 ): void {
+  const {
+    onBuyBuilding,
+    onUpgradeBuilding,
+    onBuyAnimal,
+    onBuySeeds,
+    onCraftFeed,
+    onFillTrough,
+    onExpandFarm,
+    onCollectEgg,
+    onIncubateEgg,
+    onRefreshFarm,
+    onGoToFarm,
+    onClose
+  } = actions;
   root.querySelector('.game-panel-overlay')?.remove();
 
   let currentFarm = farmData.farm;
   let currentGold = farmData.gold;
-  let activeTab: ShopTab = 'buildings';
+  let activeTab: FarmShopTab = initialTab;
+  let eggTimer: number | null = null;
+  let eggRefreshInFlight = false;
+  let lastEggRefreshAt = 0;
+  const autoRefreshedEggs = new Set<string>();
 
   const overlay = make('div', 'game-panel-overlay farm-shop-overlay');
 
@@ -94,15 +144,20 @@ export function renderFarmShop(
 
   const btnTabBuildings = makeTab('🏡', 'Abrigos');
   const btnTabAnimals = makeTab('🐾', 'Animais');
+  const btnTabEggs = makeTab('🥚', 'Ovos');
   const btnTabSeeds = makeTab('🌱', 'Sementes');
   const btnTabCare = makeTab('🥣', 'Cuidados');
-  const tabButtons: Array<[ShopTab, HTMLButtonElement]> = [
+  const eggTabBadge = make('span', 'farm-shop__tab-badge');
+  eggTabBadge.setAttribute('aria-hidden', 'true');
+  btnTabEggs.append(eggTabBadge);
+  const tabButtons: Array<[FarmShopTab, HTMLButtonElement]> = [
     ['buildings', btnTabBuildings],
     ['animals', btnTabAnimals],
+    ['eggs', btnTabEggs],
     ['seeds', btnTabSeeds],
     ['care', btnTabCare]
   ];
-  tabs.append(btnTabBuildings, btnTabAnimals, btnTabSeeds, btnTabCare);
+  tabs.append(btnTabBuildings, btnTabAnimals, btnTabEggs, btnTabSeeds, btnTabCare);
 
   const feedbackArea = make('div', 'farm-shop__feedback');
   feedbackArea.setAttribute('aria-live', 'polite');
@@ -177,7 +232,7 @@ export function renderFarmShop(
     return make('p', `farm-shop__notice farm-shop__notice--${tone}`, text);
   }
 
-  function setTabActive(tab: ShopTab): void {
+  function setTabActive(tab: FarmShopTab): void {
     for (const [key, button] of tabButtons) {
       const active = key === tab;
       button.classList.toggle('is-active', active);
@@ -185,14 +240,35 @@ export function renderFarmShop(
     }
   }
 
+  function updateEggTabBadge(): void {
+    const count = currentFarm.eggs?.length ?? 0;
+    eggTabBadge.textContent = count > 0 ? String(count) : '';
+  }
+
   function renderActiveTab(): void {
     contentArea.replaceChildren();
     setTabActive(activeTab);
+    updateEggTabBadge();
 
     if (activeTab === 'buildings') renderBuildingsTab();
     else if (activeTab === 'animals') renderAnimalsTab();
+    else if (activeTab === 'eggs') renderEggsTab();
     else if (activeTab === 'seeds') renderSeedsTab();
     else renderCareTab();
+  }
+
+  function makeLevelPips(buildingId: FarmBuildingId, level: number): HTMLElement {
+    const pips = make('span', 'farm-shop__levels');
+    pips.setAttribute('aria-label', `Nível ${level} de ${FARM_BUILDING_MAX_LEVEL}`);
+    for (const entry of FARM_BUILDING_LEVELS[buildingId]) {
+      const pip = make(
+        'span',
+        `farm-shop__level-pip${entry.level <= level ? ' is-filled' : ''}`
+      );
+      pip.title = `${entry.title} · capacidade ${entry.capacity}`;
+      pips.append(pip);
+    }
+    return pips;
   }
 
   function renderBuildingsTab(): void {
@@ -201,6 +277,10 @@ export function renderFarmShop(
 
     Object.values(FARM_BUILDINGS).forEach((building) => {
       const isOwned = currentFarm.buildings.includes(building.id);
+      const level = farmBuildingLevel(currentFarm.buildingLevels, building.id);
+      const levelDefinition = farmBuildingLevelDefinition(currentFarm.buildingLevels, building.id);
+      const capacity = levelDefinition.capacity;
+      const occupancy = currentFarm.animals.filter((animal) => animal.buildingId === building.id).length;
       const card = make('article', `farm-shop__card${isOwned ? ' is-owned' : ''}`);
 
       const head = make('div', 'farm-shop__card-head');
@@ -208,15 +288,72 @@ export function renderFarmShop(
       icon.setAttribute('aria-hidden', 'true');
       const titleWrap = make('div', 'farm-shop__card-title-wrap');
       const name = make('h3', 'farm-shop__card-name', building.name);
-      const meta = make('p', 'farm-shop__meta', `Até ${building.capacity} animais`);
-      titleWrap.append(name, meta);
+      const meta = make(
+        'p',
+        'farm-shop__meta',
+        isOwned
+          ? `${levelDefinition.title} · Nível ${level}/${FARM_BUILDING_MAX_LEVEL} · ${occupancy}/${capacity} animais`
+          : `Nível 1 · até ${capacity} animais`
+      );
+      titleWrap.append(name, meta, makeLevelPips(building.id, isOwned ? level : 1));
       head.append(icon, titleWrap);
 
       const desc = make('p', 'farm-shop__desc', building.description);
       const bottom = make('div', 'farm-shop__card-bottom');
 
       if (isOwned) {
-        bottom.append(make('p', 'farm-shop__badge farm-shop__badge--owned', '✓ Construído no rancho'));
+        bottom.append(
+          make(
+            'p',
+            'farm-shop__badge farm-shop__badge--owned',
+            occupancy >= capacity
+              ? `✓ Construído · lotado (${occupancy}/${capacity})`
+              : `✓ Construído · ${occupancy}/${capacity} animais`
+          )
+        );
+
+        if (level < FARM_BUILDING_MAX_LEVEL) {
+          const nextDefinition = FARM_BUILDING_LEVELS[building.id][level];
+          const upgradeCost = farmBuildingUpgradeCost(currentFarm.buildingLevels, building.id);
+          if (nextDefinition && upgradeCost !== null) {
+            const hint = make(
+              'p',
+              'farm-shop__upgrade-hint',
+              `${nextDefinition.title} · capacidade ${nextDefinition.capacity} animais`
+            );
+            const upgradeButton = make(
+              'button',
+              'primary-button farm-shop__buy',
+              `Ampliar · ${formatGold(upgradeCost)} ouro`
+            );
+            upgradeButton.type = 'button';
+            if (currentGold < upgradeCost) {
+              upgradeButton.disabled = true;
+              upgradeButton.title = 'Ouro insuficiente';
+            }
+            upgradeButton.addEventListener('click', async () => {
+              upgradeButton.disabled = true;
+              upgradeButton.textContent = 'Ampliando…';
+              try {
+                const response = await onUpgradeBuilding(building.id);
+                currentFarm = response.farm;
+                currentGold = response.gold;
+                updateBalance();
+                showMessage(response.message ?? `${building.name} ampliado com sucesso!`);
+                renderActiveTab();
+              } catch (error) {
+                showMessage(error instanceof Error ? error.message : 'Falha ao ampliar a instalação.', true);
+                upgradeButton.disabled = false;
+                upgradeButton.textContent = `Ampliar · ${formatGold(upgradeCost)} ouro`;
+              }
+            });
+            bottom.append(hint, upgradeButton);
+          }
+        } else {
+          bottom.append(
+            make('p', 'farm-shop__badge farm-shop__badge--max', '★ Nível máximo alcançado')
+          );
+        }
       } else {
         const buyButton = make(
           'button',
@@ -265,11 +402,11 @@ export function renderFarmShop(
     const grid = make('div', 'farm-shop__grid');
     Object.values(FARM_ANIMALS).forEach((animal) => {
       const hasBuilding = currentFarm.buildings.includes(animal.requiredBuilding);
-      const buildingDef = FARM_BUILDINGS[animal.requiredBuilding];
+      const capacity = farmBuildingCapacity(currentFarm.buildingLevels, animal.requiredBuilding);
       const countInBuilding = currentFarm.animals.filter(
         (owned) => owned.buildingId === animal.requiredBuilding
       ).length;
-      const isFull = countInBuilding >= buildingDef.capacity;
+      const isFull = countInBuilding >= capacity;
 
       const card = make(
         'article',
@@ -296,7 +433,7 @@ export function renderFarmShop(
         'p',
         `farm-shop__requirement${hasBuilding ? ' is-ok' : ' is-locked'}`,
         hasBuilding
-          ? `✓ ${animal.requiredBuildingName} disponível · ${countInBuilding}/${buildingDef.capacity}`
+          ? `✓ ${animal.requiredBuildingName} disponível · ${countInBuilding}/${capacity}`
           : `🔒 Requer ${animal.requiredBuildingName}`
       );
 
@@ -308,7 +445,7 @@ export function renderFarmShop(
         buyButton.textContent = `Requer ${animal.requiredBuildingName}`;
         buyButton.disabled = true;
       } else if (isFull) {
-        buyButton.textContent = 'Abrigo lotado';
+        buyButton.textContent = 'Abrigo lotado · amplie na aba Abrigos';
         buyButton.disabled = true;
       } else {
         buyButton.textContent = `Adotar · ${formatGold(animal.cost)} ouro`;
@@ -413,6 +550,346 @@ export function renderFarmShop(
     contentArea.append(grid);
   }
 
+  async function runEggAction(
+    egg: FarmEgg,
+    action: 'collect' | 'incubate',
+    button: HTMLButtonElement
+  ): Promise<void> {
+    const originalLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = action === 'collect' ? 'Recolhendo…' : 'Colocando…';
+    try {
+      const response = action === 'collect'
+        ? await onCollectEgg(egg.id)
+        : await onIncubateEgg(egg.id);
+      currentFarm = response.farm;
+      currentGold = response.gold;
+      autoRefreshedEggs.delete(egg.id);
+      updateBalance();
+      showMessage(response.message ?? (action === 'collect' ? 'Ovo recolhido!' : 'Ovo na chocadeira!'));
+      renderActiveTab();
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : 'Não foi possível concluir a ação com o ovo.', true);
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function runEggBulkAction(
+    eggs: FarmEgg[],
+    action: 'collect' | 'incubate',
+    button: HTMLButtonElement
+  ): Promise<void> {
+    if (eggs.length === 0) return;
+    const originalLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = action === 'collect' ? 'Recolhendo…' : 'Colocando…';
+    let completed = 0;
+    let lastError: unknown = null;
+    for (const egg of eggs) {
+      try {
+        const response = action === 'collect'
+          ? await onCollectEgg(egg.id)
+          : await onIncubateEgg(egg.id);
+        currentFarm = response.farm;
+        currentGold = response.gold;
+        autoRefreshedEggs.delete(egg.id);
+        completed += 1;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    updateBalance();
+    if (completed > 0) {
+      showMessage(
+        action === 'collect'
+          ? `${completed} ovo(s) recolhido(s) para o armazém.`
+          : `${completed} ovo(s) colocado(s) na chocadeira.`
+      );
+      renderActiveTab();
+    } else {
+      showMessage(
+        lastError instanceof Error ? lastError.message : 'Não foi possível concluir a ação.',
+        true
+      );
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function refreshEggsFromServer(): Promise<void> {
+    if (eggRefreshInFlight) return;
+    if (Date.now() - lastEggRefreshAt < 1500) return;
+    eggRefreshInFlight = true;
+    try {
+      const response = await onRefreshFarm();
+      currentFarm = response.farm;
+      currentGold = response.gold;
+      updateBalance();
+      lastEggRefreshAt = Date.now();
+      if (overlay.isConnected && activeTab === 'eggs') {
+        renderActiveTab();
+        showMessage('A chocadeira terminou! Confira o galinheiro.');
+      }
+    } catch {
+      // A próxima verificação tenta novamente sem interromper o jogador.
+    } finally {
+      eggRefreshInFlight = false;
+    }
+  }
+
+  function startEggTimer(): void {
+    if (eggTimer !== null) window.clearInterval(eggTimer);
+    eggTimer = window.setInterval(() => {
+      if (!overlay.isConnected) {
+        if (eggTimer !== null) window.clearInterval(eggTimer);
+        eggTimer = null;
+        return;
+      }
+      if (activeTab !== 'eggs') return;
+      const timers = contentArea.querySelectorAll<HTMLElement>('[data-hatch-at]');
+      let expired = false;
+      timers.forEach((node) => {
+        const hatchAt = Date.parse(node.dataset.hatchAt ?? '');
+        if (!Number.isFinite(hatchAt)) return;
+        const remaining = hatchAt - Date.now();
+        if (remaining > 0) {
+          node.textContent = `Nasce em ${formatCountdown(remaining)}`;
+          return;
+        }
+        node.textContent = 'Pronto para nascer!';
+        node.classList.add('is-ready');
+        const eggId = node.dataset.eggId ?? '';
+        if (eggId && !autoRefreshedEggs.has(eggId)) {
+          autoRefreshedEggs.add(eggId);
+          expired = true;
+        }
+      });
+      if (expired) void refreshEggsFromServer();
+    }, 1000);
+  }
+
+  function renderEggsTab(): void {
+    if (!currentFarm.buildings.includes('coop')) {
+      contentArea.append(
+        makeNotice(
+          'Construa um galinheiro na aba Abrigos para criar galinhas e receber ovos. Cada ampliação aumenta o espaço para animais e para ovos.',
+          'gold'
+        )
+      );
+      return;
+    }
+
+    const coopLevel = farmBuildingLevel(currentFarm.buildingLevels, 'coop');
+    const coopDefinition = farmBuildingLevelDefinition(currentFarm.buildingLevels, 'coop');
+    const eggCapacity = farmEggCapacity(currentFarm.buildingLevels);
+    const coopOccupancy = currentFarm.animals.filter((animal) => animal.buildingId === 'coop').length;
+    const coopIsFull = coopOccupancy >= coopDefinition.capacity;
+    const eggs = [...(currentFarm.eggs ?? [])].sort((a, b) => {
+      const aAt = Date.parse(a.hatchAt ?? a.laidAt);
+      const bAt = Date.parse(b.hatchAt ?? b.laidAt);
+      return aAt - bAt;
+    });
+
+    contentArea.append(
+      makeNotice(
+        `${coopDefinition.title} · Nível ${coopLevel}/${FARM_BUILDING_MAX_LEVEL} · ${eggs.length}/${eggCapacity} ovos. Galinhas adultas e bem cuidadas põem um ovo a cada ${Math.round(FARM_EGG_INTERVAL_MS / 60_000)} minutos; a chocadeira leva ${Math.round(FARM_EGG_INCUBATION_MS / 60_000)} minutos.`,
+        'gold'
+      )
+    );
+
+    const statusOf = (egg: FarmEgg): ReturnType<typeof eggStatus> => eggStatus(egg);
+    const readyToIncubate = eggs.filter((egg) => statusOf(egg) === 'ready');
+    const readyToCollect = eggs.filter((egg) => statusOf(egg) !== 'incubating');
+    const incubating = eggs.filter((egg) => statusOf(egg) === 'incubating').length;
+
+    const summary = make('div', 'farm-shop__eggs-summary');
+    const stats = make('div', 'farm-shop__eggs-stats');
+    const addStat = (label: string, value: number): void => {
+      const stat = make('div', 'farm-shop__eggs-stat');
+      stat.append(make('strong', '', String(value)), make('small', '', label));
+      stats.append(stat);
+    };
+    addStat('no galinheiro', eggs.length);
+    addStat('férteis', eggs.filter((egg) => egg.fertilized).length);
+    addStat('chocando', incubating);
+    summary.append(stats);
+
+    const bulk = make('div', 'farm-shop__eggs-bulk');
+    const incubateAllButton = make(
+      'button',
+      'primary-button farm-shop__buy',
+      `Chocar férteis (${readyToIncubate.length})`
+    );
+    incubateAllButton.type = 'button';
+    incubateAllButton.disabled = readyToIncubate.length === 0;
+    incubateAllButton.addEventListener('click', () => {
+      void runEggBulkAction(readyToIncubate, 'incubate', incubateAllButton);
+    });
+
+    const collectAllButton = make(
+      'button',
+      'farm-shop__egg-button farm-shop__egg-button--ghost',
+      `Recolher prontos (${readyToCollect.length})`
+    );
+    collectAllButton.type = 'button';
+    collectAllButton.disabled = readyToCollect.length === 0;
+    collectAllButton.addEventListener('click', () => {
+      void runEggBulkAction(readyToCollect, 'collect', collectAllButton);
+    });
+
+    const refreshButton = make('button', 'farm-shop__trough-button', 'Atualizar');
+    refreshButton.type = 'button';
+    refreshButton.addEventListener('click', async () => {
+      refreshButton.disabled = true;
+      refreshButton.textContent = 'Atualizando…';
+      try {
+        const response = await onRefreshFarm();
+        currentFarm = response.farm;
+        currentGold = response.gold;
+        updateBalance();
+        showMessage('Galinheiro atualizado!');
+        renderActiveTab();
+      } catch (error) {
+        showMessage(error instanceof Error ? error.message : 'Não foi possível atualizar o galinheiro.', true);
+        refreshButton.disabled = false;
+        refreshButton.textContent = 'Atualizar';
+      }
+    });
+    bulk.append(incubateAllButton, collectAllButton, refreshButton);
+    summary.append(bulk);
+    contentArea.append(summary);
+
+    if (eggs.length === 0) {
+      const empty = make('div', 'farm-shop__eggs-empty');
+      empty.append(
+        make('div', 'farm-shop__eggs-empty-icon', '🥚'),
+        make('strong', 'farm-shop__eggs-empty-title', 'Nenhum ovo no galinheiro ainda'),
+        make(
+          'p',
+          'farm-shop__eggs-empty-hint',
+          'Galinhas adultas, saudáveis e felizes começam a botar após alguns minutos. Compre uma galinha na aba Animais ou amplie o galinheiro para receber mais aves.'
+        )
+      );
+      contentArea.append(empty);
+      return;
+    }
+
+    const statusLabels: Record<ReturnType<typeof eggStatus>, string> = {
+      common: 'Comum',
+      ready: 'Fértil',
+      incubating: 'Chocando',
+      hatching: 'Nascendo'
+    };
+
+    const grid = make('div', 'farm-shop__grid farm-shop__eggs-grid');
+    eggs.forEach((egg) => {
+      const status = statusOf(egg);
+      const mother = currentFarm.animals.find((animal) => animal.id === egg.motherId);
+      const card = make('article', `farm-shop__egg-card farm-shop__egg-card--${status}`);
+
+      const head = make('div', 'farm-shop__egg-head');
+      const icon = make(
+        'div',
+        'farm-shop__egg-icon',
+        status === 'incubating' || status === 'hatching' ? '🐣' : '🥚'
+      );
+      icon.setAttribute('aria-hidden', 'true');
+      const badge = make(
+        'span',
+        `farm-shop__egg-badge farm-shop__egg-badge--${status}`,
+        statusLabels[status]
+      );
+      head.append(icon, badge);
+
+      const name = make('h3', 'farm-shop__egg-name', egg.fertilized ? 'Ovo fértil' : 'Ovo caipira');
+      const meta = make(
+        'p',
+        'farm-shop__meta',
+        `Posto por ${mother?.name ?? 'galinha'} · Rank ${egg.tier.toUpperCase()}`
+      );
+      card.append(head, name, meta);
+
+      if (status === 'incubating' && egg.hatchAt) {
+        const timer = make('strong', 'farm-shop__egg-timer');
+        timer.dataset.hatchAt = egg.hatchAt;
+        timer.dataset.eggId = egg.id;
+        const remaining = Date.parse(egg.hatchAt) - Date.now();
+        timer.textContent = remaining > 0 ? `Nasce em ${formatCountdown(remaining)}` : 'Pronto para nascer!';
+        card.append(
+          timer,
+          make(
+            'p',
+            'farm-shop__egg-hint',
+            'A chocadeira está aquecida. O pintinho nasce automaticamente quando o tempo terminar e houver espaço no galinheiro.'
+          )
+        );
+      } else if (status === 'hatching') {
+        card.append(
+          make('strong', 'farm-shop__egg-timer is-ready', 'Pronto para nascer!'),
+          make(
+            'p',
+            'farm-shop__egg-hint',
+            coopIsFull
+              ? 'O galinheiro está lotado. Amplie o abrigo na aba Abrigos para o pintinho nascer.'
+              : 'O pintinho nasce na próxima atualização do galinheiro. Use o botão Atualizar.'
+          )
+        );
+      } else if (status === 'common') {
+        card.append(
+          make('p', 'farm-shop__egg-hint', 'Ovo comum: recolha para o armazém e venda por 90 ouro.')
+        );
+      } else {
+        card.append(
+          make(
+            'p',
+            'farm-shop__egg-hint',
+            `Ovo fértil: coloque na chocadeira e aguarde ${Math.round(FARM_EGG_INCUBATION_MS / 60_000)} minutos para o pintinho nascer.`
+          )
+        );
+      }
+
+      const actionsRow = make('div', 'farm-shop__egg-actions');
+      if (status === 'incubating' || status === 'hatching') {
+        const waiting = make(
+          'button',
+          'farm-shop__egg-button',
+          status === 'incubating' ? 'Chocando…' : 'Aguardando nascimento'
+        );
+        waiting.type = 'button';
+        waiting.disabled = true;
+        actionsRow.append(waiting);
+      } else {
+        if (status === 'ready') {
+          const incubateButton = make(
+            'button',
+            'primary-button farm-shop__egg-button',
+            `Chocar · ${Math.round(FARM_EGG_INCUBATION_MS / 60_000)} min`
+          );
+          incubateButton.type = 'button';
+          incubateButton.addEventListener('click', () => {
+            void runEggAction(egg, 'incubate', incubateButton);
+          });
+          actionsRow.append(incubateButton);
+        }
+        const collectButton = make(
+          'button',
+          'farm-shop__egg-button farm-shop__egg-button--ghost',
+          'Recolher para o armazém'
+        );
+        collectButton.type = 'button';
+        collectButton.addEventListener('click', () => {
+          void runEggAction(egg, 'collect', collectButton);
+        });
+        actionsRow.append(collectButton);
+      }
+
+      card.append(actionsRow);
+      grid.append(card);
+    });
+    contentArea.append(grid);
+  }
+
   function renderCareTab(): void {
     contentArea.append(
       makeNotice(
@@ -504,10 +981,22 @@ export function renderFarmShop(
       const building = FARM_BUILDINGS[buildingId];
       const care = currentFarm.animalCare?.[buildingId] ?? { feed: 0, water: 0 };
       const species = building.allowedSpecies[0]!;
+      const level = farmBuildingLevel(currentFarm.buildingLevels, buildingId);
+      const levelDefinition = farmBuildingLevelDefinition(currentFarm.buildingLevels, buildingId);
+      const occupancy = currentFarm.animals.filter((animal) => animal.buildingId === buildingId).length;
       const card = make('div', 'farm-shop__trough');
 
       const info = make('div', 'farm-shop__trough-info');
-      const heading = make('strong', 'farm-shop__trough-name', building.name);
+      const heading = make(
+        'strong',
+        'farm-shop__trough-name',
+        `${building.name} · Nível ${level}/${FARM_BUILDING_MAX_LEVEL}`
+      );
+      const occupancyLine = make(
+        'p',
+        'farm-shop__trough-stock',
+        `${levelDefinition.title} · ${occupancy}/${levelDefinition.capacity} animais`
+      );
       const values = make(
         'p',
         'farm-shop__trough-values',
@@ -518,7 +1007,7 @@ export function renderFarmShop(
         'farm-shop__trough-stock',
         `Ração disponível: ${currentFarm.storage[`feed-${species}`] ?? 0}`
       );
-      info.append(heading, values, stock);
+      info.append(heading, occupancyLine, values, stock);
 
       const actions = make('div', 'farm-shop__trough-actions');
       (['feed', 'water'] as const).forEach((kind) => {
@@ -558,6 +1047,10 @@ export function renderFarmShop(
     activeTab = 'animals';
     renderActiveTab();
   });
+  btnTabEggs.addEventListener('click', () => {
+    activeTab = 'eggs';
+    renderActiveTab();
+  });
   btnTabSeeds.addEventListener('click', () => {
     activeTab = 'seeds';
     renderActiveTab();
@@ -568,11 +1061,17 @@ export function renderFarmShop(
   });
 
   let keyHandler: ((event: KeyboardEvent) => void) | null = null;
+  const stopEggTimer = (): void => {
+    if (eggTimer !== null) window.clearInterval(eggTimer);
+    eggTimer = null;
+  };
   const closePanel = (): void => {
+    stopEggTimer();
     if (keyHandler) window.removeEventListener('keydown', keyHandler);
     onClose();
   };
   const goToFarm = (): void => {
+    stopEggTimer();
     if (keyHandler) window.removeEventListener('keydown', keyHandler);
     onGoToFarm();
   };
@@ -589,4 +1088,5 @@ export function renderFarmShop(
 
   root.append(overlay);
   renderActiveTab();
+  startEggTimer();
 }

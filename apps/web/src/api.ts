@@ -162,6 +162,12 @@ export const api = {
   async collectFarmEgg(id: string, eggId: string): Promise<FarmResponse> {
     return request<FarmResponse>(`/api/v1/characters/${encodeURIComponent(id)}/farm/collect-egg`, { method: 'POST', body: { eggId } });
   },
+  async upgradeFarmBuilding(id: string, buildingId: FarmBuildingId): Promise<FarmResponse> {
+    return request<FarmResponse>(`/api/v1/characters/${encodeURIComponent(id)}/farm/upgrade-building`, { method: 'POST', body: { buildingId } });
+  },
+  async incubateFarmEgg(id: string, eggId: string): Promise<FarmResponse> {
+    return request<FarmResponse>(`/api/v1/characters/${encodeURIComponent(id)}/farm/incubate-egg`, { method: 'POST', body: { eggId } });
+  },
   async expandFarm(id: string): Promise<FarmResponse> {
     return request<FarmResponse>(`/api/v1/characters/${encodeURIComponent(id)}/farm/expand`, { method: 'POST', body: {} });
   },

@@ -3729,6 +3729,7 @@ textarea {
 
 .farm-shop__card-bottom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: auto;
@@ -3977,6 +3978,317 @@ textarea {
   cursor: wait;
 }
 
+.farm-shop__tab-badge {
+  display: none;
+  min-width: 16px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: #b8842f;
+  color: #fff6dc;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.farm-shop__tab-badge:not(:empty) {
+  display: inline-block;
+}
+
+.farm-shop__tab.is-active .farm-shop__tab-badge {
+  background: var(--gold);
+  color: #3a2712;
+}
+
+.farm-shop__levels {
+  display: inline-flex;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.farm-shop__level-pip {
+  width: 15px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(96, 64, 30, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.farm-shop__level-pip.is-filled {
+  background: linear-gradient(90deg, #8aa35c, #5c7c43);
+}
+
+.farm-shop__upgrade-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  color: #63754a;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.farm-shop__badge--max {
+  border: 1px solid rgba(169, 123, 61, 0.45);
+  background: rgba(232, 204, 143, 0.45);
+  color: #75511f;
+}
+
+.farm-shop__eggs-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(96, 64, 30, 0.3);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 252, 240, 0.66), rgba(244, 232, 203, 0.5));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.farm-shop__eggs-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.farm-shop__eggs-stat {
+  display: grid;
+  gap: 1px;
+  min-width: 66px;
+  padding: 6px 10px;
+  border: 1px solid rgba(96, 64, 30, 0.2);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.farm-shop__eggs-stat strong {
+  color: #4a3216;
+  font-size: 15px;
+  line-height: 1.1;
+}
+
+.farm-shop__eggs-stat small {
+  color: #806742;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.farm-shop__eggs-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.farm-shop__eggs-bulk .farm-shop__buy {
+  width: auto;
+  padding: 8px 11px;
+}
+
+.farm-shop__eggs-empty {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 26px 18px;
+  border: 1px dashed rgba(96, 64, 30, 0.36);
+  border-radius: 12px;
+  background: rgba(255, 252, 240, 0.38);
+  text-align: center;
+}
+
+.farm-shop__eggs-empty-icon {
+  font-size: 38px;
+  line-height: 1;
+  filter: drop-shadow(0 4px 6px rgba(70, 45, 18, 0.2));
+}
+
+.farm-shop__eggs-empty-title {
+  color: #4a3216;
+  font-family: var(--font-display);
+  font-size: 15px;
+}
+
+.farm-shop__eggs-empty-hint {
+  max-width: 54ch;
+  margin: 0;
+  color: #6d5738;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.farm-shop__eggs-grid {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+
+.farm-shop__egg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid rgba(96, 64, 30, 0.34);
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(255, 252, 240, 0.78), rgba(244, 232, 203, 0.56));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.66),
+    0 5px 12px rgba(92, 64, 30, 0.09);
+}
+
+.farm-shop__egg-card--ready {
+  border-color: rgba(184, 132, 47, 0.56);
+  background: linear-gradient(180deg, rgba(255, 246, 214, 0.85), rgba(243, 226, 184, 0.6));
+}
+
+.farm-shop__egg-card--incubating {
+  border-color: rgba(214, 164, 66, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 0 0 1px rgba(240, 198, 104, 0.24),
+    0 5px 14px rgba(140, 96, 32, 0.16);
+}
+
+.farm-shop__egg-card--hatching {
+  border-color: #c68b2f;
+  animation: farm-egg-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes farm-egg-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(198, 139, 47, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(198, 139, 47, 0.16); }
+}
+
+.farm-shop__egg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.farm-shop__egg-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(89, 58, 26, 0.32);
+  border-radius: 10px;
+  background: radial-gradient(circle at 32% 24%, #fff8e3, #e7d3a3 70%, #c8ac72);
+  font-size: 21px;
+  line-height: 1;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.farm-shop__egg-badge {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.farm-shop__egg-badge--common {
+  border: 1px solid rgba(96, 64, 30, 0.3);
+  background: rgba(214, 203, 180, 0.45);
+  color: #5f4a2d;
+}
+
+.farm-shop__egg-badge--ready {
+  border: 1px solid rgba(184, 132, 47, 0.45);
+  background: rgba(244, 221, 159, 0.6);
+  color: #7a521c;
+}
+
+.farm-shop__egg-badge--incubating {
+  border: 1px solid rgba(198, 139, 47, 0.55);
+  background: rgba(248, 208, 122, 0.55);
+  color: #7a4f14;
+}
+
+.farm-shop__egg-badge--hatching {
+  border: 1px solid rgba(104, 143, 62, 0.5);
+  background: rgba(206, 228, 168, 0.65);
+  color: #3d5c27;
+}
+
+.farm-shop__egg-name {
+  margin: 0;
+  color: #3a2712;
+  font-family: var(--font-display);
+  font-size: 15px;
+  line-height: 1.15;
+}
+
+.farm-shop__egg-timer {
+  color: #8a5a1e;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.farm-shop__egg-timer.is-ready {
+  color: #4f7a3c;
+}
+
+.farm-shop__egg-hint {
+  flex: 1;
+  margin: 0;
+  color: #6d5738;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.farm-shop__egg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: auto;
+}
+
+.farm-shop__egg-button {
+  flex: 1 1 118px;
+  padding: 8px 10px;
+  border: 1px solid #7d5c2d;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #f7ead0, #e2cfa6);
+  color: #4a3216;
+  font-family: var(--font-body);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 2px 5px rgba(90, 62, 30, 0.12);
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.primary-button.farm-shop__egg-button {
+  flex: 1 1 118px;
+}
+
+.farm-shop__egg-button:hover:not(:disabled) {
+  filter: brightness(1.04);
+  transform: translateY(-1px);
+}
+
+.farm-shop__egg-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.farm-shop__egg-button--ghost {
+  background: rgba(255, 252, 240, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .farm-shop__egg-card--hatching {
+    animation: none;
+  }
+}
+
 .farm-shop__footer {
   display: flex;
   flex: 0 0 auto;
@@ -4022,6 +4334,7 @@ textarea {
 .farm-shop__close:focus-visible,
 .farm-shop__back:focus-visible,
 .farm-shop__trough-button:focus-visible,
+.farm-shop__egg-button:focus-visible,
 .farm-shop__buy:focus-visible,
 .farm-shop__land-button:focus-visible {
   outline: 2px solid #8a5a26;

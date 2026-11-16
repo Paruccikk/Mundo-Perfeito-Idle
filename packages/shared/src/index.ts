@@ -333,6 +333,81 @@ export const FARM_BUILDINGS: Record<FarmBuildingId, FarmBuildingDefinition> = {
   }
 };
 
+export const FARM_BUILDING_MAX_LEVEL = 3;
+/** Tempo entre posturas de uma galinha adulta e bem cuidada. */
+export const FARM_EGG_INTERVAL_MS = 5 * 60_000;
+/** Tempo que um ovo fértil leva para chocar depois de colocado na chocadeira. */
+export const FARM_EGG_INCUBATION_MS = 3 * 60_000;
+export const FARM_EGG_ITEM_KEY = 'egg-unfertilized';
+export const FARM_EGG_ITEM_NAME = 'Ovo Caipira';
+
+export interface FarmBuildingLevelDefinition {
+  level: number;
+  title: string;
+  capacity: number;
+  /** Custo para alcançar este nível. O nível 1 é a construção inicial. */
+  cost: number;
+}
+
+export const FARM_BUILDING_LEVELS: Record<FarmBuildingId, readonly FarmBuildingLevelDefinition[]> = {
+  coop: [
+    { level: 1, title: 'Galinheiro Simples', capacity: 30, cost: 0 },
+    { level: 2, title: 'Galinheiro Ampliado', capacity: 42, cost: 700 },
+    { level: 3, title: 'Galinheiro Acolhedor', capacity: 56, cost: 1800 }
+  ],
+  corral: [
+    { level: 1, title: 'Curral de Madeira', capacity: 20, cost: 0 },
+    { level: 2, title: 'Curral Reforçado', capacity: 28, cost: 1400 },
+    { level: 3, title: 'Curral do Vale', capacity: 38, cost: 3200 }
+  ],
+  stable: [
+    { level: 1, title: 'Estábulo Simples', capacity: 12, cost: 0 },
+    { level: 2, title: 'Estábulo Ampliado', capacity: 18, cost: 2600 },
+    { level: 3, title: 'Haras de Valedouro', capacity: 26, cost: 5600 }
+  ]
+};
+
+const FARM_EGG_CAPACITY_BY_LEVEL = [30, 45, 60] as const;
+
+export function farmBuildingLevel(
+  levels: FarmState['buildingLevels'] | null | undefined,
+  buildingId: FarmBuildingId
+): number {
+  const raw = levels?.[buildingId] ?? 1;
+  return Math.max(1, Math.min(FARM_BUILDING_MAX_LEVEL, Math.floor(Number(raw) || 1)));
+}
+
+export function farmBuildingLevelDefinition(
+  levels: FarmState['buildingLevels'] | null | undefined,
+  buildingId: FarmBuildingId
+): FarmBuildingLevelDefinition {
+  const level = farmBuildingLevel(levels, buildingId);
+  return FARM_BUILDING_LEVELS[buildingId][level - 1] ?? FARM_BUILDING_LEVELS[buildingId][0]!;
+}
+
+export function farmBuildingCapacity(
+  levels: FarmState['buildingLevels'] | null | undefined,
+  buildingId: FarmBuildingId
+): number {
+  return farmBuildingLevelDefinition(levels, buildingId).capacity;
+}
+
+export function farmBuildingUpgradeCost(
+  levels: FarmState['buildingLevels'] | null | undefined,
+  buildingId: FarmBuildingId
+): number | null {
+  const level = farmBuildingLevel(levels, buildingId);
+  if (level >= FARM_BUILDING_MAX_LEVEL) return null;
+  return FARM_BUILDING_LEVELS[buildingId][level]?.cost ?? null;
+}
+
+export function farmEggCapacity(
+  levels: FarmState['buildingLevels'] | null | undefined
+): number {
+  const level = farmBuildingLevel(levels, 'coop');
+  return FARM_EGG_CAPACITY_BY_LEVEL[level - 1] ?? FARM_EGG_CAPACITY_BY_LEVEL[0];
+}
+
 export type AnimalSpeciesId = 'chicken' | 'cow' | 'horse';
 export type AnimalGender = 'male' | 'female';
 
@@ -626,6 +701,8 @@ export interface OwnedAnimal {
   health?: number;
   happiness?: number;
   ageDays?: number;
+  /** Última postura da ave; preserva o intervalo mesmo após coletar os ovos. */
+  lastEggAt?: string | null;
   pregnantUntil?: string | null;
   fatherTier?: CollectibleRank | null;
 }
@@ -653,6 +730,8 @@ export interface FarmAnimalCare {
 
 export interface FarmState {
   buildings: FarmBuildingId[];
+  /** Nível de ampliação de cada instalação; ausente equivale ao nível 1. */
+  buildingLevels?: Partial<Record<FarmBuildingId, number>>;
   plots: FarmPlotState[];
   /** Quantidade de canteiros liberados; compatível com fazendas antigas. */
   unlockedPlots?: number;
